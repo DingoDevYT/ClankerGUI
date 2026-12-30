@@ -23,7 +23,7 @@ use tokio::{
 
 use super::{
     claude_extensions::{self, CHROME}, claude_past::clean, Background, BackgroundJob, BackgroundSink, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
-    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Schedule, Turn, TurnControl,
+    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Schedule, SentFile, Turn, TurnControl,
     TurnRequest, TurnSummary,
 };
 use crate::{
@@ -622,7 +622,7 @@ fn clip(text: String) -> String {
     }
 }
 
-fn content_text(content: &Value) -> String {
+pub fn content_text(content: &Value) -> String {
     match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
@@ -671,6 +671,19 @@ fn file_change(result: &Value) -> Option<FileChange> {
             .collect()
     };
     Some(FileChange { path, created, hunks })
+}
+
+/// What a tool such as SendUserFile handed over.
+fn sent_files(result: &Value) -> Vec<SentFile> {
+    let text = |value: &Value| value.as_str().map(String::from);
+    let file = |file: &Value| {
+        let path = text(&file["path"])?;
+        let name = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty())?.to_string();
+        // It goes back to Claude Code, and into the name of a file.
+        let id = text(&file["file_uuid"]).filter(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
+        Some(SentFile { name, path, size: file["size"].as_u64()?, id, sha256: text(&file["content_sha256"]) })
+    };
+    result["attachments"].as_array().into_iter().flatten().filter_map(file).collect()
 }
 
 fn always_label(suggestions: &[Value]) -> Option<String> {
@@ -874,6 +887,7 @@ impl Translator {
                     Some(id) if self.reads.contains(id) => vec![],
                     _ => pictures(&block["content"]),
                 },
+                files: sent_files(&message["tool_use_result"]),
             })
             .collect()
     }
@@ -1773,6 +1787,21 @@ Rules
             .collect();
         let lines = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(hunks, vec![lines(&["+hi", "+you"]), lines(&["-hi", "+bye", " you"]), None]);
+    }
+
+    #[test]
+    fn files_that_were_handed_over_are_kept() {
+        let id = "4cb9b085-02ce-49b8-8aa9-a6f9ffa792a9";
+        let sent = json!({ "caption": "Here", "attachments": [
+            { "path": "/tmp/x/build.7z.001", "size": 5, "file_uuid": id, "content_sha256": "ab" },
+            { "path": "C:\\work\\notes.md", "size": 6, "file_uuid": "../../evil" },
+            { "path": "/tmp/unfinished" },
+        ] });
+        let message = json!({ "type": "user", "tool_use_result": sent, "message": { "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "2 files" }] } });
+        let events = run(&[message]);
+        let ProviderEvent::ToolResult { files, .. } = &events[0] else { panic!("no result") };
+        let seen: Vec<_> = files.iter().map(|file| (file.name.as_str(), file.id.as_deref(), file.sha256.as_deref())).collect();
+        assert_eq!(seen, [("build.7z.001", Some(id), Some("ab")), ("notes.md", None, None)]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { openHelper } from "../lib/store";
 import type { Media, Message, Part, ToolPart } from "../lib/types";
 import { Activity } from "./Activity";
 import { Attachment } from "./Attachment";
+import { Files } from "./Files";
 import { Markdown } from "./Markdown";
 import { Gallery } from "./Media";
 import { SetupLine } from "./SetupLine";
@@ -84,6 +85,8 @@ function AssistantMessage({ message, live, cwd, media }: Props) {
       while (i < parts.length && parts[i].type !== "text" && !isHelper(parts[i])) group.push(parts[i++]);
       blocks.push(<Activity key={start} parts={group} nested={nested} live={live && i === parts.length} cwd={cwd} />);
     }
+    const handed = parts.slice(first, i).flatMap((p) => (p.type === "tool" ? (p.files ?? []) : []));
+    if (handed.length) blocks.push(<Files key={`files ${first}`} files={handed} />);
     // What these steps made, or this text names, shows right below them.
     const under = media?.filter((file) => parts.slice(first, i).includes(message.parts[file.part]));
     if (under?.length) blocks.push(<Gallery key={`media ${first}`} files={under} all={all} />);

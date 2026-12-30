@@ -25,6 +25,17 @@ const Track = ({ percent, className }: { percent: number; className: string }) =
   </span>
 );
 
+/** Every limit of a plan: how much of it is used, and when it starts again. `brief` leaves that to the tooltip. */
+export function UsageBars({ usage, brief }: { usage: UsageWindow[]; brief?: boolean }) {
+  return [...usage].sort((a, b) => a.id.localeCompare(b.id)).map((window) => (
+    <span key={window.id} title={resets(window) || undefined} className="flex items-center gap-2 pt-1 text-xs text-faint tabular-nums">
+      <span className="w-12 shrink-0 capitalize">{windowName(window.id)}</span>
+      <Track percent={percentOf(window)} className="min-w-10 flex-1" />
+      <span className={brief ? "w-8 shrink-0 text-right" : "w-40 shrink-0"}>{[`${percentOf(window)}%`, !brief && resets(window)].filter(Boolean).join(", ")}</span>
+    </span>
+  ));
+}
+
 function Ring({ percent }: { percent: number }) {
   return (
     <span className="relative grid size-9 place-items-center">

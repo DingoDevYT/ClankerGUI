@@ -505,9 +505,10 @@ async fn addon(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Res
 }
 
 /// The id is as good as a key: only a signed-in phone is told it.
-async fn media(State(server): State<Arc<Server>>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+async fn media(State(server): State<Arc<Server>>, Path(id): Path<String>, headers: HeaderMap, uri: Uri) -> Response {
+    let keep = uri.query() == Some("keep");
     let range = headers.get(header::RANGE).and_then(|range| range.to_str().ok()).map(String::from);
-    let read = spawn_blocking(move || server.hub.shelf.serve(&id, range.as_deref())).await;
+    let read = spawn_blocking(move || server.hub.shelf.serve(&id, range.as_deref(), keep)).await;
     read.map_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response(), |file| file.map(Body::from))
 }
 
@@ -702,6 +703,11 @@ impl Server {
                 Ok(json!(hub.provider_catalog(&text("provider")?, &cwd, account).await?))
             }
             "get_conversation" => Ok(json!(hub.open(&text("id")?).await?)),
+            "fetch_files" => {
+                let (ids, into): (Vec<String>, _) = (arg(params, "ids")?, arg(params, "into")?);
+                Ok(json!(hub.fetch_files(&text("conversationId")?, &ids, into).await?))
+            }
+            "file_places" => Ok(json!(hub.store.fetched(&arg::<Vec<String>>(params, "ids")?)?)),
             "look_in_cloud" => Ok(json!(hub.look_in_cloud(FRESH).await)),
             "send_message" => {
                 let SendRequest { conversation_id, draft, options } = arg(params, "request")?;
@@ -729,6 +735,10 @@ impl Server {
             "media" => Ok(json!(hub.media(&text("conversationId")?, arg(params, "which")?)?)),
             "media_file" => {
                 let path = text("path")?;
+                if params["keep"] == true {
+                    hub.check_sent(&path)?;
+                    return Ok(json!(hub.shelf.offer(path.as_ref()).ok_or("That file is not on the PC any more.")?));
+                }
                 hub.check_file(&path, has_attachment)?;
                 Ok(json!(hub.shelf.put(path.as_ref())))
             }

@@ -31,6 +31,7 @@ Sessions that run in Claude's cloud, such as those from claude.ai/code, are in t
 - With more than one account, each account's sessions are listed. You do not have to change accounts to use them, and they use the plan of the account they belong to.
 - When Claude asks for permission over there, it can only be answered on claude.ai. The chat then says **Needs you**, with a button that opens the page.
 - **Stop** only ends the following here. Claude goes on in the cloud.
+- Files Claude sends you are listed in the chat. **Download** puts them in your Downloads folder, and pictures show by themselves. On the phone they can be saved there. Files over 35 MB are only on claude.ai; **Ask for smaller parts** writes a message that has Claude split them.
 - Files cannot be sent to them from here, and new ones start on claude.ai/code.
 
 ## Accounts
@@ -38,7 +39,7 @@ Sessions that run in Claude's cloud, such as those from claude.ai/code, are in t
 At the bottom left is the account in use, with its picture. Click it to change to another one, or to add one.
 
 - Each account signs in once, through Claude Code itself. After that, changing takes one click.
-- **Settings → Accounts** has the name and picture of each. Click the picture to choose one.
+- **Settings → Accounts** has the name and picture of each, and how much of its plan is used. Click the picture to choose one.
 - Chats move to the account in use with their next message. Nothing stops when you change: a reply that is being written, and whatever runs in the background, finishes on the account it started with.
 - To keep a chat on one account, choose **Always …** in its **⋯** menu, in the menu with the model, or as you set it up. Its picture then stands on the chat's icon. Cloud sessions always work on the account they were made with, whichever is in use.
 

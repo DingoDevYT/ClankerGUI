@@ -373,5 +373,62 @@
     ]
    }
   ]
+ },
+ {
+  "name": "files that were handed over stay with their step",
+  "events": [
+   {
+    "type": "toolCall",
+    "id": "t",
+    "name": "SendUserFile",
+    "parentId": null,
+    "input": {
+     "files": [
+      "/tmp/a.7z"
+     ]
+    }
+   },
+   {
+    "type": "toolResult",
+    "id": "t",
+    "output": "1 file",
+    "isError": false,
+    "change": null,
+    "files": [
+     {
+      "name": "a.7z",
+      "path": "/tmp/a.7z",
+      "size": 5,
+      "id": "4cb9b085-02ce-49b8-8aa9-a6f9ffa792a9",
+      "sha256": null
+     }
+    ]
+   }
+  ],
+  "parts": [
+   {
+    "type": "tool",
+    "id": "t",
+    "name": "SendUserFile",
+    "parentId": null,
+    "input": {
+     "files": [
+      "/tmp/a.7z"
+     ]
+    },
+    "output": "1 file",
+    "isError": false,
+    "change": null,
+    "files": [
+     {
+      "name": "a.7z",
+      "path": "/tmp/a.7z",
+      "size": 5,
+      "id": "4cb9b085-02ce-49b8-8aa9-a6f9ffa792a9",
+      "sha256": null
+     }
+    ]
+   }
+  ]
  }
 ]

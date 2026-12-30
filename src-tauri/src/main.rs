@@ -30,7 +30,7 @@ use std::{
 
 use accounts::AccountStatus;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hub::{ChatOptions, Client, Draft, FRESH, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot, Which};
+use hub::{ChatOptions, Client, Draft, FRESH, FetchedConversation, Hub, SaveIn, SendRequest, ServerEvent, Snapshot, Which};
 use media::Media;
 use overnight::{Overnight, Plan, UsageWindow};
 use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
@@ -110,6 +110,23 @@ async fn get_conversation(hub: State<'_, Arc<Hub>>, id: String) -> Result<Fetche
 async fn look_in_cloud(hub: State<'_, Arc<Hub>>) -> Result<(), String> {
     hub.look_in_cloud(FRESH).await;
     Ok(())
+}
+
+/// Downloads files a cloud session sent, and says where each of them is now.
+#[tauri::command]
+async fn fetch_files(
+    hub: State<'_, Arc<Hub>>,
+    conversation_id: String,
+    ids: Vec<String>,
+    into: SaveIn,
+) -> Result<HashMap<String, PathBuf>, String> {
+    hub.fetch_files(&conversation_id, &ids, into).await
+}
+
+/// Where those are that were downloaded before.
+#[tauri::command(async)]
+fn file_places(hub: State<Arc<Hub>>, ids: Vec<String>) -> Result<HashMap<String, PathBuf>, String> {
+    hub.store.fetched(&ids)
 }
 
 #[tauri::command(async)]
@@ -379,7 +396,7 @@ fn main() {
             let hub = context.app_handle().state::<Arc<Hub>>().inner().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let range = request.headers().get(header::RANGE).and_then(|range| range.to_str().ok());
-                responder.respond(hub.shelf.serve(request.uri().path().trim_start_matches('/'), range));
+                responder.respond(hub.shelf.serve(request.uri().path().trim_start_matches('/'), range, false));
             });
         })
         .setup(|app| {
@@ -430,6 +447,8 @@ fn main() {
             account_remove,
             get_conversation,
             look_in_cloud,
+            fetch_files,
+            file_places,
             send_message,
             remove_queued,
             send_now,

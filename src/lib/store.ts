@@ -2,8 +2,9 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { accountOf } from "./accounts.ts";
-import { api } from "./api.ts";
+import { api, mediaUrl } from "./api.ts";
 import { applyEvents, projectFolder } from "./conversation.ts";
+import { picturesToFetch } from "./files.ts";
 import { applyTheme } from "./theme.ts";
 import { type Link, transport } from "./transport.ts";
 import type {
@@ -24,6 +25,7 @@ import type {
   ProviderStatus,
   QueuedMessage,
   RunState,
+  SentFile,
   ServerEvent,
   Settings,
   Snapshot,
@@ -76,6 +78,9 @@ interface AppState {
   background: Record<string, Background>;
   /** How chats in the cloud stand over there. */
   cloud: Record<string, CloudChat>;
+  /** Where files from the cloud are on the PC, and which are on their way, by their ids. */
+  places: Record<string, string>;
+  fetching: Record<string, boolean>;
   /** Newest first. */
   reports: MorningReport[];
   sidebar: boolean;
@@ -153,6 +158,8 @@ export const useApp = create<AppState>()(() => ({
   remoteLinks: {},
   background: {},
   cloud: {},
+  places: {},
+  fetching: {},
   reports: [],
   sidebar: true,
   panel: null,
@@ -406,6 +413,52 @@ function loadMediaSoon(id: string) {
     looking.delete(id);
     if (get().open[id]) loadMedia(id, true);
   }, MEDIA_DELAY));
+}
+
+// Files Claude handed over
+
+/** Brings files from a cloud session to the PC. */
+export async function fetchFiles(chat: string, files: SentFile[], into: "downloads" | "chat") {
+  const ids = files.flatMap(({ id }) => (id && !get().fetching[id] ? id : []));
+  if (!ids.length) return;
+  const mark = (on: boolean) => set((s) => ({ fetching: { ...s.fetching, ...Object.fromEntries(ids.map((id) => [id, on])) } }));
+  mark(true);
+  try {
+    const places = await api.fetchFiles(chat, ids, into);
+    set((s) => ({ places: { ...s.places, ...places } }));
+    const missing = files.filter(({ id }) => id && !places[id]).map(({ name }) => name);
+    // Nobody asked for the pictures that come by themselves.
+    if (missing.length && into === "downloads") report(`This did not arrive: ${missing.join(", ")}. It may have been deleted on claude.ai.`);
+    if (get().open[chat]) loadMedia(chat);
+  } catch (error) {
+    if (into === "downloads") report(error);
+  } finally {
+    mark(false);
+  }
+}
+
+const PICTURES_DELAY = 500;
+const pictures = new Map<string, SentFile[]>();
+
+/** Looks where files are, and has small pictures come by themselves. Every reply of a chat asks at once, so those wait for each other. */
+export function findPlaces(chat: string, files: SentFile[]) {
+  const waiting = pictures.get(chat);
+  pictures.set(chat, [...(waiting ?? []), ...files]);
+  if (waiting) return;
+  setTimeout(async () => {
+    const all = pictures.get(chat)!;
+    pictures.delete(chat);
+    const places = await api.filePlaces(all.flatMap(({ id }) => id ?? [])).catch(() => ({}));
+    set((s) => ({ places: { ...s.places, ...places } }));
+    fetchFiles(chat, picturesToFetch(all, get().places), "chat");
+  }, PICTURES_DELAY);
+}
+
+/** Saves a file on the phone itself, by way of the PC. */
+export async function keepOnPhone(chat: string, file: SentFile, place?: string | null) {
+  if (!place) await fetchFiles(chat, [file], "downloads");
+  const path = place || (file.id && get().places[file.id]);
+  if (path) await api.keepFile(path).then((id) => location.assign(`${mediaUrl(id)}?keep`), report);
 }
 
 const fetchQuietly = (id: string) => fetchChat(id).catch((error) => console.warn("Could not load a chat", error));

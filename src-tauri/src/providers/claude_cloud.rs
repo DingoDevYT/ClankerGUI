@@ -4,8 +4,8 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    env,
-    path::Path,
+    env, fs,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex as StdMutex,
     time::Duration,
@@ -13,6 +13,7 @@ use std::{
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
@@ -23,12 +24,17 @@ use tokio::{
 };
 
 use super::{
-    Catalog, CloudChange, CloudChat, CloudStatus, EventSink, Note, Provider, ProviderEvent, ProviderInfo, ProviderStatus, Resume,
+    Catalog, CloudChange, CloudChat, CloudStatus, EventSink, Note, Provider, ProviderEvent, ProviderInfo, ProviderStatus, Resume, SentFile,
     TurnControl, TurnRequest, TurnSummary,
-    claude_cli::{NOT_FOUND, command, find_claude},
+    claude_cli::{NOT_FOUND, command, content_text, find_claude},
     claude_past::{Steps, messages_of, milliseconds},
 };
-use crate::{accounts, setup::usual, store::Settings, util::now_ms};
+use crate::{
+    accounts,
+    setup::usual,
+    store::Settings,
+    util::{move_into, now_ms, uuid},
+};
 
 const ANSWER_LIMIT: Duration = Duration::from_secs(40);
 const SAY_LIMIT: Duration = Duration::from_secs(90);
@@ -47,7 +53,15 @@ const MAX_PAGES: usize = 40;
 /// Entries at once: many for what was there already, few for what is new, as the last page comes again each time.
 const ALL: usize = 1000;
 const FEW: usize = 50;
+/// Claude Code passes no larger file on, and takes this many at once.
+const LARGEST: u64 = 36_700_160;
+const AT_ONCE: usize = 16;
+const FETCH_LIMIT: Duration = Duration::from_secs(15 * 60);
 const NO_ANSWER: &str = "Claude Code could not reach your cloud sessions.";
+
+const TALK: [&str; 6] = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"];
+/// Nothing is kept, and nothing of the owner's starts along with it.
+const QUICK: [&str; 4] = ["--no-session-persistence", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#];
 
 type Question = (Value, oneshot::Sender<Value>);
 
@@ -129,6 +143,20 @@ fn read_chat(row: &Value) -> Option<CloudChat> {
     })
 }
 
+/// The files a message was given, as Claude Code names them: `@"C:\…\4cb9b085-report.md"`.
+fn named_files(text: &str) -> Vec<PathBuf> {
+    text.split("@\"").skip(1).filter_map(|rest| Some(PathBuf::from(rest.split_once('"')?.0))).collect()
+}
+
+/// Which of these a file is. What is in it tells for sure; its name begins with the first part of the id.
+fn whose(path: &Path, files: &[SentFile]) -> Option<String> {
+    let hash = fs::read(path).ok().map(|bytes| Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>())?;
+    let same = files.iter().find(|file| file.sha256.as_deref() == Some(&hash));
+    let name = path.file_name()?.to_str()?;
+    let named = || files.iter().find(|file| file.sha256.is_none() && file.id.as_ref().is_some_and(|id| name.starts_with(&id[..8])));
+    same.or_else(named)?.id.clone()
+}
+
 /// The end of a transcript, and what is known of it already.
 #[derive(Default)]
 struct Tail {
@@ -142,9 +170,7 @@ impl ClaudeCloudProvider {
         if let Some(reader) = readers.get(account).filter(|reader| !reader.is_closed()) {
             return Ok(reader.clone());
         }
-        let args = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"];
-        let quick = ["--no-session-persistence", "--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#];
-        let mut command = claude(settings, account, &[&args[..], &quick].concat())?;
+        let mut command = claude(settings, account, &[&TALK[..], &QUICK].concat())?;
         let child = command.stderr(Stdio::null()).spawn().map_err(|e| format!("Could not start Claude Code: {e}"))?;
         let (reader, questions) = unbounded_channel();
         tokio::spawn(answer(child, questions));
@@ -343,6 +369,54 @@ impl Provider for ClaudeCloudProvider {
         Ok((chat, Some(messages)))
     }
 
+    /// A message with these files, which asks nothing, has Claude Code fetch them without any use of the plan.
+    async fn fetch_files(
+        &self,
+        settings: &Settings,
+        account: &str,
+        files: &[SentFile],
+        folder: &Path,
+    ) -> Result<HashMap<String, PathBuf>, String> {
+        if files.iter().any(|file| file.size > LARGEST) {
+            return Err("Files over 35 MB can only be downloaded on claude.ai.".into());
+        }
+        let mut places = HashMap::new();
+        for files in files.chunks(AT_ONCE) {
+            let failed = |e: std::io::Error| format!("Could not fetch the files: {e}");
+            let more = ["--replay-user-messages"];
+            let mut child = claude(settings, account, &[&TALK[..], &QUICK, &more].concat())?.stderr(Stdio::null()).spawn().map_err(failed)?;
+            let (mut stdin, stdout) = (child.stdin.take().expect("stdin is piped"), child.stdout.take().expect("stdout is piped"));
+            let attached: Vec<Value> = files.iter().map(|file| json!({ "file_uuid": file.id, "file_name": file.name, "file_size": file.size })).collect();
+            let message = json!({
+                "type": "user", "uuid": uuid(), "shouldQuery": false, "parent_tool_use_id": null, "file_attachments": attached,
+                "message": { "role": "user", "content": "Files" },
+            });
+            let arrival = async {
+                stdin.write_all(format!("{message}\n").as_bytes()).await.map_err(failed)?;
+                let mut lines = BufReader::new(stdout).lines();
+                while let Some(line) = lines.next_line().await.map_err(failed)? {
+                    let said: Value = serde_json::from_str(&line).unwrap_or_default();
+                    if said["type"] == "user" {
+                        return Ok(content_text(&said["message"]["content"]));
+                    }
+                }
+                Err(NO_ANSWER.to_string())
+            };
+            let text = timeout(FETCH_LIMIT, arrival).await.map_err(|_| "Fetching the files took too long.")??;
+            let (files, folder) = (files.to_vec(), folder.to_path_buf());
+            let sort = move || {
+                let place = |path: PathBuf| {
+                    let id = whose(&path, &files)?;
+                    let name = &files.iter().find(|file| file.id.as_ref() == Some(&id))?.name;
+                    Some(move_into(&folder, name, &path).map(|place| (id, place)))
+                };
+                named_files(&text).into_iter().filter_map(place).collect::<Result<Vec<_>, String>>()
+            };
+            places.extend(spawn_blocking(sort).await.map_err(|e| e.to_string())??);
+        }
+        Ok(places)
+    }
+
     async fn change_cloud_chat(&self, settings: &Settings, account: &str, id: &str, change: CloudChange<'_>) -> Result<(), String> {
         let mut request = json!({ "subtype": "update_cloud_session", "session_id": id });
         request["action"] = json!(match change {
@@ -361,6 +435,22 @@ impl Provider for ClaudeCloudProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fetched_file_is_known_by_what_is_in_it() {
+        let folder = env::temp_dir().join(uuid());
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("4cb9b085-my notes.md");
+        fs::write(&path, "abc").unwrap();
+        let text = format!("[attachment did not arrive] @\"{}\" @\"C:\\b.txt\" Files", path.display());
+        assert_eq!(named_files(&text), [path.clone(), "C:\\b.txt".into()]);
+        let file = |id: &str, sha256: Option<&str>| SentFile { name: "x".into(), path: "x".into(), size: 3, id: Some(id.into()), sha256: sha256.map(String::from) };
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(whose(&path, &[file("4cb9b085-1", Some("00")), file("99999999-1", Some(abc))]).as_deref(), Some("99999999-1"));
+        assert_eq!(whose(&path, &[file("4cb9b085-1", None)]).as_deref(), Some("4cb9b085-1"));
+        assert_eq!(whose(&path, &[file("4cb9b085-1", Some("00"))]), None, "something else than was sent");
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn only_open_sessions_in_the_cloud_are_listed() {

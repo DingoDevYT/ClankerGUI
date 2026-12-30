@@ -34,9 +34,9 @@ export function applyEvent(message: Message, event: ProviderEvent): Message {
       return { ...message, parts: upsert<Part>(parts, index, { ...old, type: "tool", id, name, parentId, input }) };
     }
     case "toolResult": {
-      const { output, isError, change, media } = event;
+      const { output, isError, change, media, files } = event;
       // While a helper works, its tool call only says that it was sent off.
-      return patchTool(event.id, (p) => (p.helper && !p.helper.endedAt ? p : { ...p, output, isError, change, ...(media && { media }) }));
+      return patchTool(event.id, (p) => (p.helper && !p.helper.endedAt ? p : { ...p, output, isError, change, ...(media && { media }), ...(files && { files }) }));
     }
     case "helperStarted": {
       const { name, kind, at } = event;

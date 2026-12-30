@@ -7,6 +7,7 @@ pub mod fake;
 mod planned;
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -297,6 +298,20 @@ pub struct FileChange {
     pub hunks: Vec<Hunk>,
 }
 
+/// A file the model handed over.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SentFile {
+    pub name: String,
+    /// Where it was as it was sent, which for a chat in the cloud is not on this PC.
+    pub path: String,
+    /// In bytes.
+    pub size: u64,
+    /// What it can be fetched by, if it was sent to the cloud.
+    pub id: Option<String>,
+    pub sha256: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnSummary {
@@ -374,6 +389,9 @@ pub enum ProviderEvent {
         /// saves and replaces by paths.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         media: Vec<String>,
+        /// Files it handed to the owner.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SentFile>,
     },
     PermissionRequest {
         id: String,
@@ -451,6 +469,17 @@ pub trait Provider: Send + Sync {
         _known: Option<i64>,
         _images: &Path,
     ) -> Result<(CloudChat, Option<Vec<Value>>), String> {
+        Err(format!("{} has no chats in the cloud.", self.info().name))
+    }
+    /// Brings files that were sent in a chat in the cloud to a folder on this PC, and returns where
+    /// each one is now, by its id. One that did not arrive is left out.
+    async fn fetch_files(
+        &self,
+        _settings: &Settings,
+        _account: &str,
+        _files: &[SentFile],
+        _folder: &Path,
+    ) -> Result<HashMap<String, PathBuf>, String> {
         Err(format!("{} has no chats in the cloud.", self.info().name))
     }
     async fn change_cloud_chat(&self, _settings: &Settings, _account: &str, _id: &str, _change: CloudChange<'_>) -> Result<(), String> {

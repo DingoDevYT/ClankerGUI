@@ -18,7 +18,7 @@ use crate::{
     hub::{ChatOptions, Client, Draft, Hub},
     setup::{Can, ChatSetup, Leave},
     store::Settings,
-    util::random,
+    util::{downloads, random},
 };
 
 const MAX_FILES: usize = 40;
@@ -393,8 +393,7 @@ impl Styles {
             }
             Action::Export { .. } if is_phone => Err("Styles are saved to a file on the PC.".into()),
             Action::Export { name, text: content } => {
-                let folder = std::env::var_os("USERPROFILE").map(|home| Path::new(&home).join("Downloads"));
-                let folder = folder.filter(|f| f.is_dir()).ok_or("There is no Downloads folder to save it in.")?;
+                let folder = downloads()?;
                 let name: String = name.chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).take(50).collect();
                 let name = if name.trim().is_empty() { "Style" } else { name.trim() };
                 let free = (1..).map(|n| if n == 1 { format!("{name}.clankstyle") } else { format!("{name} {n}.clankstyle") });

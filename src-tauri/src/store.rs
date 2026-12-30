@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -228,6 +228,7 @@ impl Store {
              );
              CREATE TABLE IF NOT EXISTS closing (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS schedules (chat TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS fetched (file TEXT PRIMARY KEY, path TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS origins (
                  key TEXT PRIMARY KEY,
                  chat TEXT NOT NULL UNIQUE,
@@ -452,6 +453,27 @@ impl Store {
     }
 
     /// What each chat has scheduled, for chats that have anything.
+    /// Where files from the cloud were saved, by their ids. Those that are gone by now are left out.
+    pub fn fetched(&self, files: &[String]) -> Result<HashMap<String, PathBuf>, String> {
+        let db = self.0.lock().unwrap();
+        let mut query = db.prepare("SELECT path FROM fetched WHERE file = ?1").map_err(text)?;
+        let mut places = HashMap::new();
+        for file in files {
+            let path: Option<String> = query.query_row([file], |row| row.get(0)).optional().map_err(text)?;
+            places.extend(path.map(PathBuf::from).filter(|path| path.is_file()).map(|path| (file.clone(), path)));
+        }
+        Ok(places)
+    }
+
+    pub fn save_fetched(&self, file: &str, path: &Path) -> Result<(), String> {
+        self.run("INSERT OR REPLACE INTO fetched (file, path) VALUES (?1, ?2)", params![file, path.to_string_lossy()])
+    }
+
+    pub fn is_fetched(&self, path: &str) -> Result<bool, String> {
+        let db = self.0.lock().unwrap();
+        db.query_row("SELECT EXISTS (SELECT 1 FROM fetched WHERE path = ?1)", [path], |row| row.get(0)).map_err(text)
+    }
+
     pub fn schedules(&self) -> Result<HashMap<String, Vec<Schedule>>, String> {
         let db = self.0.lock().unwrap();
         let mut query = db.prepare("SELECT chat, json FROM schedules").map_err(text)?;

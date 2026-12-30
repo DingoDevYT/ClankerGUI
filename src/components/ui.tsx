@@ -120,7 +120,7 @@ interface MenuItemProps {
   /** An icon, or a picture that is drawn already. */
   icon?: LucideIcon | ReactElement;
   name: string;
-  description?: string;
+  description?: ReactNode;
   checked?: boolean;
   danger?: boolean;
   disabled?: boolean;

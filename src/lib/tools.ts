@@ -1,6 +1,7 @@
 import {
   Bot,
   Brain,
+  FileDown,
   FilePlus,
   FileText,
   Gamepad2,
@@ -60,6 +61,12 @@ export function describeTool(name: string, input: ToolInput | null, cwd: string 
       return { icon: Bot, form: "rocket", doing: "Working on", did: "Sent a helper to", target: get("description") };
     case "Skill":
       return { icon: Zap, form: "book", doing: "Using skill", did: "Used skill", target: get("skill") || get("command") };
+    case "SendUserFile": {
+      const files = Array.isArray(input?.files) ? input.files.map((file) => fileName(text(file))) : [];
+      return { icon: FileDown, form: "crate", doing: "Sending you", did: "Sent you", target: files.join(", ") };
+    }
+    case "WrapUp":
+      return { icon: ListChecks, form: "mug", doing: "Wrapping up", did: "Wrapped up", target: "" };
     case "ToolSearch":
       return { icon: Plug, form: "magnifier", doing: "Finding tools", did: "Found tools", target: get("query") };
     case "TodoWrite":

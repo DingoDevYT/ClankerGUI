@@ -80,15 +80,24 @@ impl Shelf {
         Some(format!("{id}?{time}"))
     }
 
-    pub fn serve(&self, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
+    /// The same for any file, for a phone that wants to keep it.
+    pub fn offer(&self, path: &Path) -> Option<String> {
+        modified(path)?;
+        let id = random::<16>();
+        self.0.lock().unwrap().by_id.insert(id.clone(), path.into());
+        Some(id)
+    }
+
+    /// `keep` has a browser save the file instead of showing it.
+    pub fn serve(&self, id: &str, range: Option<&str>, keep: bool) -> Response<Vec<u8>> {
         let path = self.0.lock().unwrap().by_id.get(id).cloned();
-        path.and_then(|path| read(&path, range)).unwrap_or_else(|| {
+        path.and_then(|path| read(&path, range, keep)).unwrap_or_else(|| {
             Response::builder().status(StatusCode::NOT_FOUND).body(vec![]).expect("a plain status is valid")
         })
     }
 }
 
-fn read(path: &Path, range: Option<&str>) -> Option<Response<Vec<u8>>> {
+fn read(path: &Path, range: Option<&str>, keep: bool) -> Option<Response<Vec<u8>>> {
     let mut file = File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     let piece = range.map(|range| parse_range(range, size));
@@ -105,11 +114,15 @@ fn read(path: &Path, range: Option<&str>) -> Option<Response<Vec<u8>>> {
     file.seek(SeekFrom::Start(first)).ok()?;
     file.take(if size == 0 { 0 } else { last - first + 1 }).read_to_end(&mut bytes).ok()?;
     let mut response = Response::builder()
-        .header(header::CONTENT_TYPE, kind(path)?.1)
+        .header(header::CONTENT_TYPE, if keep { "application/octet-stream" } else { kind(path)?.1 })
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .header(header::CONTENT_SECURITY_POLICY, POLICY)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    if keep {
+        let name: String = path.file_name()?.to_str()?.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { char::from(b).into() } else { format!("%{b:02X}") }).collect();
+        response = response.header(header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{name}"));
+    }
     if range.is_some() {
         response = response
             .status(StatusCode::PARTIAL_CONTENT)
@@ -142,11 +155,13 @@ pub struct Lookup {
     cwd: PathBuf,
     /// Files by how they were written, with when they last changed.
     known: HashMap<String, Option<(PathBuf, i64)>>,
+    /// Files that were fetched from the cloud, by their ids.
+    sent: HashMap<String, PathBuf>,
 }
 
 impl Lookup {
-    pub fn new(cwd: PathBuf) -> Self {
-        Self { cwd, known: HashMap::new() }
+    pub fn new(cwd: PathBuf, sent: HashMap<String, PathBuf>) -> Self {
+        Self { cwd, known: HashMap::new(), sent }
     }
 
     fn find(&mut self, text: &str) -> Option<(PathBuf, i64)> {
@@ -195,7 +210,8 @@ fn in_reply(message: &Value, until: i64, all: bool, files: &mut Lookup, shelf: &
                     add(&mut made, path, place(index));
                 }
                 let pictures = part["media"].as_array().into_iter().flatten().filter_map(Value::as_str);
-                for path in pictures.map(PathBuf::from).filter(|path| path.is_file()) {
+                let sent = part["files"].as_array().into_iter().flatten().filter_map(|file| files.sent.get(file["id"].as_str()?).cloned());
+                for path in pictures.map(PathBuf::from).chain(sent).filter(|path| path.is_file()) {
                     add(&mut made, path, place(index));
                 }
             }
@@ -325,7 +341,7 @@ mod tests {
         let full = plain.to_string_lossy().into_owned();
         let bash = format!("/{}{}", full[..1].to_lowercase(), full[2..].replace('\\', "/"));
         let mentioned = |text: &str, folder: &Path| -> Vec<PathBuf> {
-            mentioned(text, &mut Lookup::new(folder.into())).into_iter().map(|(path, _)| path).collect()
+            mentioned(text, &mut Lookup::new(folder.into(), HashMap::new())).into_iter().map(|(path, _)| path).collect()
         };
         for text in [
             "Saved a.png.", "`a.png`", "![Art](a.png)", "ffmpeg -i x --out=a.png", "see ./a.png, or not", &full, &format!("Wrote {full}!"),
@@ -361,7 +377,7 @@ mod tests {
         let shelf = Shelf::default();
         let shown = |reply: &Value| -> Vec<_> {
             let name = |m: Media| (Path::new(&m.path).file_name().unwrap().to_string_lossy().into_owned(), m.kind, m.part);
-            in_reply(reply, i64::MAX, false, &mut Lookup::new(folder.clone()), &shelf).into_iter().map(name).collect()
+            in_reply(reply, i64::MAX, false, &mut Lookup::new(folder.clone(), HashMap::new()), &shelf).into_iter().map(name).collect()
         };
         let own = |name: &str, kind, part| (String::from(name), kind, part);
         let all = [own("new.png", "image", 1), own("helper.webm", "video", 1), own("tool.png", "image", 3), own("named.png", "image", 4)];
@@ -382,7 +398,7 @@ mod tests {
             json!({ "id": id, "startedAt": now - ago, "parts": [step], "summary": { "durationMs": took } })
         };
         let shown = |replies: &[Value]| {
-            let found = in_replies(replies, false, &mut Lookup::new(folder.clone()), &Shelf::default());
+            let found = in_replies(replies, false, &mut Lookup::new(folder.clone(), HashMap::new()), &Shelf::default());
             let mut ids: Vec<String> = found.into_keys().collect();
             ids.sort();
             ids.concat()
@@ -401,7 +417,7 @@ mod tests {
         let step = json!({ "type": "tool", "id": "t", "parentId": null, "input": {}, "output": names.join("\n") });
         let reply = json!({ "id": "r", "startedAt": now_ms() - 1_000, "parts": [step] });
         let shelf = Shelf::default();
-        let count = |all| in_replies(std::slice::from_ref(&reply), all, &mut Lookup::new(folder.clone()), &shelf)["r"].len();
+        let count = |all| in_replies(std::slice::from_ref(&reply), all, &mut Lookup::new(folder.clone(), HashMap::new()), &shelf)["r"].len();
         assert_eq!((count(false), count(true)), (MAX_MADE, MAX_MADE + 3));
         let sent = json!({ "id": "u", "attachments": [folder.join("0.png"), folder.join("gone.png"), folder] });
         let plain = json!({ "id": "p", "parts": [] });
@@ -420,7 +436,7 @@ mod tests {
         assert_eq!(shelf.put(&path).unwrap(), id);
         let id = id.split_once('?').unwrap().0;
         let get = |range| {
-            let response = shelf.serve(id, range);
+            let response = shelf.serve(id, range, false);
             let part = response.headers().get(header::CONTENT_RANGE).map(|v| v.to_str().unwrap().to_string());
             (response.status().as_u16(), part, String::from_utf8(response.into_body()).unwrap())
         };
@@ -430,7 +446,16 @@ mod tests {
         assert_eq!(get(Some("bytes=7-")), (206, part("bytes 7-9/10"), "789".into()));
         assert_eq!(get(Some("bytes=-2")), (206, part("bytes 8-9/10"), "89".into()));
         assert_eq!(get(Some("bytes=20-")).0, 416);
-        assert_eq!(shelf.serve("guess", None).status(), 404);
+        assert_eq!(shelf.serve("guess", None, false).status(), 404);
+        // Any file can be offered to keep, but only that way.
+        let notes = std::env::temp_dir().join(format!("clankergui é {}.7z.001", random::<8>()));
+        fs::write(&notes, "part").unwrap();
+        let id = shelf.offer(&notes).unwrap();
+        let kept = shelf.serve(&id, None, true);
+        let name = kept.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().to_string();
+        assert!(name.starts_with("attachment; filename*=UTF-8''clankergui%20%C3%A9%20") && name.ends_with(".7z.001"));
+        assert_eq!((kept.body().as_slice(), shelf.serve(&id, None, false).status().as_u16()), (&b"part"[..], 404));
+        fs::remove_file(notes).unwrap();
         fs::write(folder.join("notes.txt"), "x").unwrap();
         assert!(shelf.put(&folder.join("notes.txt")).is_none());
         assert_eq!(parse_range("bytes=0-", PIECE * 3), Some((0, PIECE - 1)));

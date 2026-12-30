@@ -2,19 +2,14 @@ import { Camera, ChevronsUpDown, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { accountName, accountsOf, changeAccount, OWN } from "../lib/accounts";
-import { fuller, windowName } from "../lib/overnight";
 import { squarePicture } from "../lib/pictures";
 import { changeSettings, readUsage, useApp } from "../lib/store";
 import type { Account, AccountStatus, UsageWindow } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { Button, Icon, Menu, MenuItem, MenuLabel } from "./ui";
+import { UsageBars } from "./Usage";
 
 const MOVING = "Chats move over with their next message. Nothing stops: whatever is running finishes on the account it started with.";
-
-function usedText(usage?: UsageWindow[]) {
-  const most = usage && fuller(usage);
-  return most && `${Math.round(most.percent)}% of its ${windowName(most.id)} usage used`;
-}
 
 const manage = () => useApp.setState({ settingsOpen: "Accounts" });
 
@@ -93,7 +88,7 @@ function Choices({ usage }: { usage: Record<string, UsageWindow[]> }) {
     <>
       <MenuLabel>Work as</MenuLabel>
       {all.map(({ id, name }) => (
-        <MenuItem key={id} icon={<Avatar account={id} size={30} />} name={name} description={usedText(usage[id])} checked={id === settings.account} onSelect={() => changeSettings({ account: id })} />
+        <MenuItem key={id} icon={<Avatar account={id} size={30} />} name={name} description={!!usage[id]?.length && <UsageBars usage={usage[id]} brief />} checked={id === settings.account} onSelect={() => changeSettings({ account: id })} />
       ))}
       <p className="px-2.5 pt-1 pb-2 text-xs text-faint">{MOVING}</p>
     </>
@@ -114,6 +109,7 @@ interface CardProps {
 
 function Card({ account: { id, name, picture }, status, busy, onSignIn, onRemove, onProblem }: CardProps) {
   const settings = useApp((s) => s.settings);
+  const usage = useApp((s) => s.usage[id]);
   const [removing, setRemoving] = useState(false);
   const change = (to: Partial<Omit<Account, "id">>) => changeSettings(changeAccount(useApp.getState().settings, id, to));
   const rename = (to: string) => to && to !== name && change({ name: to });
@@ -152,6 +148,11 @@ function Card({ account: { id, name, picture }, status, busy, onSignIn, onRemove
             {settings.account === id && settings.accounts.length > 0 && <span className="shrink-0 pr-2 text-[0.8125rem] font-semibold text-accent-text">In use</span>}
           </div>
           <p className="px-2 text-[0.8125rem] wrap-anywhere text-muted">{busy ? "Finish signing in, in the window that opened and in your browser." : !status ? "Checking…" : status.signedIn ? who || "Signed in" : "Not signed in"}</p>
+          {status?.signedIn && (
+            <div className="px-2 pt-1">
+              {usage?.length ? <UsageBars usage={usage} /> : <p className="text-xs text-faint">Asking how much is used…</p>}
+            </div>
+          )}
         </div>
       </div>
       <div className="mt-2 flex flex-wrap gap-2 pl-16 empty:hidden">
@@ -180,7 +181,10 @@ export function Accounts() {
   const [problem, setProblem] = useState("");
   const fail = (error: unknown) => setProblem(String(error));
   const look = () => api.accounts().then((all) => setKnown(Object.fromEntries(all.map((a) => [a.id, a]))), fail);
-  useEffect(() => void look(), []);
+  useEffect(() => {
+    // One after the other, because each of them starts Claude Code for a moment.
+    accountsOf(settings).reduce((before, { id }) => before.then(() => readUsage(id)), look());
+  }, []);
 
   const signIn = async (id: string) => {
     setProblem("");

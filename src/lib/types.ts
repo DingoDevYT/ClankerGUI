@@ -60,6 +60,18 @@ export interface TurnSummary {
 
 export type ToolInput = Record<string, unknown>;
 
+/** A file Claude handed over. */
+export interface SentFile {
+  name: string;
+  /** Where it was as it was sent, which for a cloud session is not on the PC. */
+  path: string;
+  /** In bytes. */
+  size: number;
+  /** What it can be fetched by, if it was sent to the cloud. */
+  id: string | null;
+  sha256: string | null;
+}
+
 export interface PermissionRequest {
   id: string;
   toolId: string | null;
@@ -81,7 +93,7 @@ export type ProviderEvent =
   | { type: "helperStarted"; id: string; name: string; kind: string | null; at: number }
   | { type: "helperFinished"; id: string; outcome: HelperOutcome; report: string; at: number }
   | { type: "toolCall"; id: string; name: string; parentId: string | null; input: ToolInput | null }
-  | { type: "toolResult"; id: string; output: string; isError: boolean; change: FileChange | null; media?: string[] }
+  | { type: "toolResult"; id: string; output: string; isError: boolean; change: FileChange | null; media?: string[]; files?: SentFile[] }
   | ({ type: "permissionRequest" } & PermissionRequest)
   | { type: "permissionClosed"; id: string }
   | { type: "raw"; stream: "stdout" | "stderr"; line: string }
@@ -111,6 +123,7 @@ export interface ToolPart {
   change?: FileChange | null;
   /** Pictures it handed back, saved as files. */
   media?: string[];
+  files?: SentFile[];
   helper?: HelperInfo;
 }
 

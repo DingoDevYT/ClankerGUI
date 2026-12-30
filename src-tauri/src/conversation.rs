@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::providers::ProviderEvent;
+use crate::providers::{ProviderEvent, SentFile};
 
 /// How far back a step can be that is still at work.
 const REACH: usize = 20;
@@ -51,7 +52,7 @@ pub fn apply_event(message: &mut Value, event: &ProviderEvent) {
                 part["input"] = input.clone();
             }
         }
-        ProviderEvent::ToolResult { id, output, is_error, change, media } => {
+        ProviderEvent::ToolResult { id, output, is_error, change, media, files } => {
             // While a helper works, its tool call only says that it was sent off.
             let done = |p: &&mut Value| p.get("helper").is_none_or(|h| !h["endedAt"].is_null());
             for part in parts.iter_mut().filter(|p| is_tool(p, id)).filter(done) {
@@ -60,6 +61,9 @@ pub fn apply_event(message: &mut Value, event: &ProviderEvent) {
                 part["change"] = json!(change);
                 if !media.is_empty() {
                     part["media"] = json!(media);
+                }
+                if !files.is_empty() {
+                    part["files"] = json!(files);
                 }
             }
         }
@@ -120,8 +124,19 @@ pub fn has_attachment(message: &Value, path: &str) -> bool {
     message["attachments"].as_array().is_some_and(|a| a.iter().any(|p| p == path))
 }
 
+pub fn has_sent(message: &Value, path: &str) -> bool {
+    sent_files(std::slice::from_ref(message)).any(|file| file.path == path)
+}
+
 pub fn has_change(message: &Value, path: &str) -> bool {
     message["parts"].as_array().is_some_and(|p| p.iter().any(|p| p["change"]["path"] == path))
+}
+
+/// The files handed over in these messages.
+pub fn sent_files(messages: &[Value]) -> impl Iterator<Item = SentFile> {
+    let parts = messages.iter().flat_map(|message| message["parts"].as_array().into_iter().flatten());
+    let files = parts.flat_map(|part| part["files"].as_array().into_iter().flatten());
+    files.filter_map(|file| SentFile::deserialize(file).ok())
 }
 
 pub fn is_image(path: &str) -> bool {
@@ -145,7 +160,6 @@ pub fn title(text: &str, attachments: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
 
     #[derive(Deserialize)]
     #[serde(bound(deserialize = "'de: 'static"))]
@@ -174,7 +188,7 @@ mod tests {
         let step = json!({ "type": "tool", "id": "t", "name": "Bash", "parentId": null, "input": {} });
         let reply = |id: &str, parts: Value| json!({ "id": id, "role": "assistant", "parts": parts });
         let mut messages = [reply("a", json!([step])), json!({ "id": "u", "role": "user", "parts": [] }), reply("b", json!([]))];
-        let result = ProviderEvent::ToolResult { id: "t".into(), output: "ok".into(), is_error: false, change: None, media: vec![] };
+        let result = ProviderEvent::ToolResult { id: "t".into(), output: "ok".into(), is_error: false, change: None, media: vec![], files: vec![] };
         let text = |parent: Option<&str>| ProviderEvent::TextDelta { text: "hi".into(), parent_id: parent.map(String::from) };
         for event in [result, text(Some("t")), text(None)] {
             apply_to(&mut messages, &event);

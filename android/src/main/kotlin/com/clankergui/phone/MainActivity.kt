@@ -2,6 +2,7 @@ package com.clankergui.phone
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Intent
@@ -9,6 +10,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -28,6 +30,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -265,9 +268,21 @@ class MainActivity : Activity() {
         settings.userAgentString += " ClankerGUI"
         webViewClient = Page(pc)
         webChromeClient = Picker()
+        setDownloadListener { url, _, disposition, _, _ -> if (pc.owns(url)) keep(Uri.parse(url), disposition) }
         WebView.setWebContentsDebuggingEnabled(false)
         // onStop() pauses every page at once, including ones made later.
         resumeTimers()
+    }
+
+    /** Saves a file Claude handed over. Android carries on with it by itself, and says when it is there. */
+    private fun keep(url: Uri, disposition: String?) {
+        val name = Uri.decode(disposition.orEmpty().substringAfter("UTF-8''", "file")).replace('/', '_')
+        val request = DownloadManager.Request(url)
+            .setTitle(name)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+        getSystemService(DownloadManager::class.java).enqueue(request)
+        Toast.makeText(this, getString(R.string.saving, name), Toast.LENGTH_SHORT).show()
     }
 
     private fun showPage() {

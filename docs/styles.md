@@ -194,6 +194,7 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `reply` | One of Claude's messages |
 | `answer` | Text in it, with p, ul, table, code and so on inside |
 | `code` | A block of code |
+| `files` | Files Claude handed over, with a button to download each |
 | `media` | The pictures, video and sound under it |
 | `steps` | What Claude did between texts |
 | `step` | One of those: a file read, a command run |

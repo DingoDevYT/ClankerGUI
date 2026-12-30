@@ -1,11 +1,15 @@
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::select;
 
 use super::{
-    Catalog, Choice, CloudChange, CloudChat, CloudStatus, EventSink, FileChange, Note, Provider, ProviderEvent, ProviderInfo, ProviderStatus,
+    Catalog, Choice, CloudChange, CloudChat, CloudStatus, EventSink, FileChange, Note, Provider, ProviderEvent, ProviderInfo, ProviderStatus, SentFile,
     TurnControl, TurnRequest, TurnSummary,
 };
 use crate::store::Settings;
@@ -56,7 +60,7 @@ impl Provider for FakeProvider {
             let input = Some(json!({}));
             events(ProviderEvent::ToolCall { id: id.clone(), name: "Edit".into(), parent_id: None, input });
             let change = Some(FileChange { path: EDITED.into(), created: true, hunks: vec![] });
-            events(ProviderEvent::ToolResult { id, output: String::new(), is_error: false, change, media: vec![] });
+            events(ProviderEvent::ToolResult { id, output: String::new(), is_error: false, change, media: vec![], files: vec![] });
         }
         if says("ask") {
             events(ProviderEvent::PermissionRequest {
@@ -179,6 +183,20 @@ impl Provider for FakeCloud {
         let messages = said.iter().map(|text| json!({ "id": text, "role": "assistant", "parts": [{ "type": "text", "text": text }] }));
         let new = known != Some(chat.updated_at);
         Ok((chat, new.then(|| messages.collect())))
+    }
+
+    /// Only "lost" does not arrive.
+    async fn fetch_files(&self, _settings: &Settings, _account: &str, files: &[SentFile], folder: &Path) -> Result<HashMap<String, PathBuf>, String> {
+        let mut places = HashMap::new();
+        for id in files.iter().filter_map(|file| file.id.clone()) {
+            self.heard.lock().unwrap().push(format!("fetched {id}"));
+            if id != "lost" {
+                let path = folder.join(format!("{id}.png"));
+                std::fs::write(&path, "png").unwrap();
+                places.insert(id, path);
+            }
+        }
+        Ok(places)
     }
 
     async fn change_cloud_chat(&self, _settings: &Settings, _account: &str, id: &str, change: CloudChange<'_>) -> Result<(), String> {

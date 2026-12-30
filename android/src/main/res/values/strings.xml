@@ -66,4 +66,5 @@
     <string name="finished">Finished</string>
     <string name="failed">Something went wrong</string>
     <string name="gone">No longer working. Open it to see how it went.</string>
+    <string name="saving">Saving %1$s to Downloads</string>
 </resources>

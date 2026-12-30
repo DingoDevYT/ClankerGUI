@@ -31,7 +31,9 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `save_file` | raw bytes, with the name in base64 as the header `name` | path | no |
 | `copied_files` | | paths of files copied in Explorer | no |
 | `media` | `conversationId, which` | `Record<message id, Media[]>`: files its replies name or made with `"shown"`, only the last few replies with `"latest"`, and all there is, with what was sent, with `"all"` | yes |
-| `media_file` | `path` | id to load it by, or null | files attached in a chat only |
+| `media_file` | `path, keep?` | id to load it by, or null. With `keep` it is for saving the file: `GET /media/<id>?keep` | files attached in a chat, and with `keep` those Claude handed over |
+| `fetch_files` | `conversationId, ids, into: "downloads" or "chat"` | `Record<id, path>`; brings files a cloud session sent to the PC, up to 35 MB each | yes |
+| `file_places` | `ids` | `Record<id, path>`, for files that were fetched before and are still there | yes |
 | `pin_conversation` | `id, pinned` | nothing; a chat in the cloud is pinned there too | yes |
 | `set_chat_icon` | `id, icon: string or null, tint: number or null` | nothing; null goes back to the automatic one | yes |
 | `read_text_file` | `path` | text | files changed in a chat only |
@@ -63,7 +65,7 @@ A turn can therefore start without us: a message sent from the Claude app, or a 
 
 A provider with `cloud: true` has chats that run on its own computers. The hub lists them for every account (`Provider::cloud_chats`), keeps them as chats with the same id, and reads what was said when one is opened. How each stands over there comes as a `cloud` event and in `Snapshot.cloud`.
 
-Claude Code answers for these with its own sign-in, through the control requests `list_cloud_sessions`, `get_cloud_session`, `get_cloud_session_transcript` and `update_cloud_session` on its stdin, and `claude -p --cloud <id>` sends a message. Checked with CLI 2.1.335. From here nobody can answer a permission request over there or stop a session, so the interface links to its page on claude.ai for that. Sessions that run on a PC and are only controlled from elsewhere are left out.
+Claude Code answers for these with its own sign-in, through the control requests `list_cloud_sessions`, `get_cloud_session`, `get_cloud_session_transcript` and `update_cloud_session` on its stdin, and `claude -p --cloud <id>` sends a message. Checked with CLI 2.1.335. A file that Claude sends with SendUserFile has an id: a message that names it under `file_attachments`, with `shouldQuery: false`, has Claude Code download it without any use of the plan. It passes on up to 35 MB. From here nobody can answer a permission request over there or stop a session, so the interface links to its page on claude.ai for that. Sessions that run on a PC and are only controlled from elsewhere are left out.
 
 ## Phone link
 
@@ -77,7 +79,7 @@ Claude Code answers for these with its own sign-in, through the control requests
 - No valid sign-in within five seconds closes with 4408, which means try again. Only 4401 means the token is dead.
 - The phone app's background service signs in with `{"token", "alerts": true}`. That socket gets the snapshot, chats, queues, the start and end of turns and permission events, and nothing else. It does not count as somewhere to return a draft. While it runs, the page inside the app closes its own socket whenever it is hidden.
 - `#chat=<id>` in the address opens that chat; tapping an alert in the phone app leads there.
-- `GET /media/<id>` serves a picture, video or sound, whole or in ranges. Ids are random, and only signed-in phones are told them.
+- `GET /media/<id>` serves a picture, video or sound, whole or in ranges. With `?keep` it is any file Claude handed over, to be saved. Ids are random, and only signed-in phones are told them.
 - `GET /health` answers `{"app": "clankergui"}` without signing in.
 - Pairing codes are 128-bit, single use, last five minutes and die after ten wrong tries. Device tokens are 256-bit; only their SHA-256 is stored. Revoking a device drops its socket at once.
 - The `Host` header must be the served address, and `Origin` must match it, so other web pages cannot reach it.

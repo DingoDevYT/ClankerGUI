@@ -9,6 +9,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
 
+use crate::util::plain_name;
+
 /// Base64 grows data by a third, and the API refuses images over 5 MB once encoded.
 const MAX_BYTES: usize = 3_750_000;
 
@@ -47,10 +49,7 @@ pub fn save(folder: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
 
 /// Saves a file of any kind that was pasted without saying where it came from.
 pub fn save_file(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let name: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
-    let kept = name.chars().count().saturating_sub(80);
-    let name: String = name.trim_end_matches(['.', ' ']).chars().skip(kept).collect();
-    write(folder.join(format!("{}-{name}", stamp())), bytes)
+    write(folder.join(format!("{}-{}", stamp(), plain_name(name))), bytes)
 }
 
 /// Saves a picture from a `data:` address. The same picture always gets the same name.

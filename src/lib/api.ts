@@ -67,6 +67,12 @@ export const api = {
   /** What a chat shows, by message: in its replies, in the `latest` few of them, or `all` there is, with what was sent. */
   media: (conversationId: string, which: "shown" | "latest" | "all") => call<Record<string, Media[]>>("media", { conversationId, which }),
   mediaFile: (path: string) => call<string | null>("media_file", { path }),
+  /** For a phone: an id to save a file by that Claude handed over. */
+  keepFile: (path: string) => call<string>("media_file", { path, keep: true }),
+  /** Downloads files from a cloud session. Resolves to where each of them is; what did not arrive is left out. */
+  fetchFiles: (conversationId: string, ids: string[], into: "downloads" | "chat") => call<Record<string, string>>("fetch_files", { conversationId, ids, into }),
+  /** Where those are that were downloaded before. */
+  filePlaces: (ids: string[]) => call<Record<string, string>>("file_places", { ids }),
   readTextFile: (path: string) => call<string>("read_text_file", { path }),
   /** Resolves to the address to put in the frame. */
   setPreview: (html: string) => call<string>("set_preview", { html }),

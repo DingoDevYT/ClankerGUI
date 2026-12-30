@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    fs,
     future::Future,
     iter, mem,
     path::{Path, PathBuf},
@@ -22,20 +23,20 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
     accounts::{self, Account, AccountStatus, OWN},
-    conversation::{apply_to, has_attachment, is_image, message_text, title},
+    conversation::{apply_to, has_attachment, has_sent, is_image, message_text, sent_files, title},
     images, job,
     media::{self, Lookup, Media, Shelf},
     overnight::UsageWindow,
     pace,
     providers::{
         Background, Catalog, CloudChange, CloudChat, CloudStatus, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
-        Provider, ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
+        Provider, ProviderRegistry, ProviderStatus, Resume, SentFile, Turn, TurnControl, TurnRequest, TurnSummary,
         claude_cli,
         claude_past::{self, Past},
     },
     setup::{CHANGED, Can, ChatSetup, Leave, usual},
     store::{Conversation, ConversationMeta, Device, Origin, Settings, Store},
-    util::{now_ms, random, uuid},
+    util::{downloads, now_ms, random, uuid},
 };
 
 const FLUSH_EVERY: Duration = Duration::from_millis(33);
@@ -122,6 +123,15 @@ pub struct RunState {
     started_at: i64,
     status: Option<String>,
     permissions: Vec<Value>,
+}
+
+/// Where files from the cloud go.
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum SaveIn {
+    Downloads,
+    /// With the chat's own pictures, to be shown in it, and to go when it goes.
+    Chat,
 }
 
 /// Which media of a chat to look for.
@@ -777,6 +787,9 @@ impl Hub {
     fn forget(&self, state: &mut State, id: &str) -> Result<(), String> {
         if let Ok(chat) = self.chat(state, id) {
             images::remove_pasted(&self.images, &chat.messages);
+            for path in self.fetched(&chat.messages).values().filter(|path| path.parent() == Some(&self.images)) {
+                let _ = fs::remove_file(path);
+            }
         }
         self.store.delete(id)?;
         self.store.stop_following(id)?;
@@ -932,6 +945,27 @@ impl Hub {
             self.start(state, now, None);
         }
         Ok(())
+    }
+
+    /// Brings files that were sent in a chat in the cloud to this PC, unless they are here already.
+    /// Returns where each of them is, and leaves out what did not arrive.
+    pub async fn fetch_files(&self, id: &str, files: &[String], into: SaveIn) -> Result<HashMap<String, PathBuf>, String> {
+        let chat = self.conversation(id)?.chat;
+        let provider = self.cloud_of(&chat.meta).ok_or("Only files from a cloud session have to be downloaded.")?;
+        let mut places = self.store.fetched(files)?;
+        let mut wanted: HashMap<String, SentFile> = sent_files(&chat.messages).filter_map(|file| Some((file.id.clone()?, file))).collect();
+        wanted.retain(|id, _| files.contains(id) && !places.contains_key(id));
+        if wanted.is_empty() {
+            return Ok(places);
+        }
+        let folder = if into == SaveIn::Downloads { downloads()? } else { self.images.clone() };
+        let account = self.account_for(&self.state.lock().unwrap(), &chat.meta);
+        let wanted: Vec<SentFile> = wanted.into_values().collect();
+        for (file, path) in provider.fetch_files(&self.store.settings()?, &account, &wanted, &folder).await? {
+            self.store.save_fetched(&file, &path)?;
+            places.insert(file, path);
+        }
+        Ok(places)
     }
 
     // Turns
@@ -1532,9 +1566,24 @@ impl Hub {
         let running = self.state.lock().unwrap().runs.get(id).map(|run| pick(&run.chat));
         let (cwd, replies, sent) = running.map_or_else(|| self.store.get(id).map(|chat| pick(&chat)), Ok)?;
         let cwd = cwd.filter(|c| !c.is_empty()).map_or_else(|| self.workspace.clone(), PathBuf::from);
-        let mut found = media::in_replies(&replies, which == Which::All, &mut Lookup::new(cwd), &self.shelf);
+        let mut files = Lookup::new(cwd, self.fetched(&replies));
+        let mut found = media::in_replies(&replies, which == Which::All, &mut files, &self.shelf);
         found.extend(media::attached(&sent, &self.shelf));
         Ok(found)
+    }
+
+    /// Where the files handed over in these messages were saved, for those that had to be fetched.
+    fn fetched(&self, messages: &[Value]) -> HashMap<String, PathBuf> {
+        let ids: Vec<String> = sent_files(messages).filter_map(|file| file.id).collect();
+        self.store.fetched(&ids).unwrap_or_default()
+    }
+
+    /// Phones may keep the files they are sent: those from the cloud, and those Claude handed over here.
+    pub fn check_sent(&self, path: &str) -> Result<(), String> {
+        if self.store.is_fetched(path)? {
+            return Ok(());
+        }
+        self.check_file(path, has_sent)
     }
 
     /// Keeps a page for showing in a frame, and returns its id.
@@ -1747,7 +1796,6 @@ pub mod tests {
     use crate::providers::{BackgroundJob, fake::{EDITED, FakeCloud, FakeProvider}};
     use crate::conversation::apply_event;
     use crate::setup::Loadout;
-    use std::fs;
     use tokio::time::timeout;
 
     pub fn hub() -> Arc<Hub> {
@@ -2254,11 +2302,30 @@ pub mod tests {
         until(&mut events, ended).await;
         assert_eq!(texts(&hub.store.get("one").unwrap())[2..], ["Go", "Go"]);
 
+        // A file it handed over is fetched once, and shows if it is a picture.
+        let sent = |id: &str| json!({ "type": "tool", "id": id, "files": [{ "name": format!("{id}.png"), "path": "/tmp/x", "size": 3, "id": id }] });
+        let mut chat = hub.store.get("one").unwrap();
+        chat.messages.push(json!({ "id": "files", "role": "assistant", "parts": [sent("face"), sent("lost")] }));
+        hub.store.save(&chat).unwrap();
+        fs::create_dir_all(&hub.images).unwrap();
+        let ids = ["face", "lost", "of another chat"].map(String::from);
+        assert!(hub.media("one", Which::Shown).unwrap().is_empty());
+        for _ in 0..2 {
+            let places = hub.fetch_files("one", &ids[..1], SaveIn::Chat).await.unwrap();
+            assert_eq!(places["face"].parent(), Some(&*hub.images));
+        }
+        assert!(hub.fetch_files("one", &ids, SaveIn::Chat).await.unwrap().keys().eq(["face"]));
+        let face = hub.store.fetched(&ids).unwrap()["face"].clone();
+        assert_eq!(hub.media("one", Which::Shown).unwrap()["files"][0].path, face.to_string_lossy());
+        assert!(hub.check_sent(&face.to_string_lossy()).is_ok() && hub.check_sent("/tmp/x").is_ok() && hub.check_sent("C:\\secret").is_err());
+
         // Names and pins are changed over there first, and one that is put away or gone leaves the list.
         hub.rename("one", "Mine".into()).await.unwrap();
         hub.pin("one", true).await.unwrap();
         hub.delete("one").await.unwrap();
-        assert_eq!(*cloud.heard.lock().unwrap(), ["one: called Mine", "one: pinned true", "one: archived"]);
+        let heard = ["fetched face", "fetched lost", "one: called Mine", "one: pinned true", "one: archived"];
+        assert_eq!(*cloud.heard.lock().unwrap(), heard);
+        assert!(!face.exists(), "it goes along with its chat");
         cloud.change(|chats| {
             chats.remove("one");
         });

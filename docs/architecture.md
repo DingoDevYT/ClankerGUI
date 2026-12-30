@@ -82,7 +82,7 @@ Claude Code's own transcripts stay where it keeps them.
 | `src/components/SidePanel.tsx`, `src/components/Jobs.tsx` | The side panel and its tabs |
 | `src/components/SetupScreen.tsx`, `src/components/SetupParts.tsx`, `src/components/SessionSettings.tsx` | Setting up a chat, and changing that later |
 | `src/components/SettingsDialog.tsx` | Settings, with a component for each tab |
-| `src/components/Media.tsx` | Pictures, video and sound under a reply, and the viewer |
+| `src/components/Media.tsx`, `src/components/Files.tsx` | Pictures, video and sound under a reply, and the viewer; files Claude handed over |
 | `src/components/OvernightDialog.tsx`, `src/components/MorningReport.tsx` | Overnight mode |
 | `src/components/StylePicker.tsx`, `src/components/StyleStudio.tsx`, `src/components/StyleSlot.tsx` | Picking a style, making one, and the add-ons in it |
 | `src/lib/store.ts` | App state and everything the interface can do |
@@ -92,6 +92,7 @@ Claude Code's own transcripts stay where it keeps them.
 | `src/lib/setup.ts` | Kinds of job, loadouts, and which skills are suggested |
 | `src/lib/crew.ts` | What Clank and the helpers look like right now |
 | `src/lib/paste.ts`, `src/lib/pictures.ts` | Pasting anything, anywhere |
+| `src/lib/files.ts` | Which files from a cloud session can be downloaded, and which pictures come by themselves |
 | `src/mascot/forms.ts`, `src/mascot/engine.ts` | Clank's forms and colours, as plain numbers, and what moves them |
 | `src/styles.css` | Colours for both themes, and text styles |
 | `src/styles/spec.ts` | Everything a style can say |
