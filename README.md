@@ -25,14 +25,17 @@ This is an early version. The phone app has not been tried on many phones yet.
 - Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
 - Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along. So does Claude in Chrome, if you have it on by default in Claude Code.
 - Chats keep working while ClankerGUI updates, or when you close it. Open it again and you are back in the middle of them.
-- Send now: Claude reads a queued message right after the step it is on, without stopping.
-- Pictures, video and sound that Claude makes show up right in the chat. Paste or drop anything in: pictures, files, folders, long text.
+- Send now: Claude drops the step it is on, reads your queued message at once and goes on from there.
+- How much of your plan is used is always in view, as a ring, a bar or a number.
+- Settings for each session: its name, icon and colour, everything you chose when you set it up, and a search through all its pictures, video and sound.
+- Pictures, video and sound that Claude makes show up right in the chat. Open one to look through all of them with the arrow keys, or to find the file in its folder. Paste or drop anything in: pictures, files, folders, long text.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
 - A setup screen for new chats, which you can skip: the kind of job, skills and tools, and how hard to work. Save your choices as loadouts.
 - Processor and memory limits for what Claude runs, enforced by Windows.
 - Overnight mode, which stops at a time or a usage limit and writes a morning report.
+- Ctrl and +, − or 0 makes everything larger, smaller or normal again.
 - Styles: nine built in, or describe your own and watch the app change.
 
 ![Picking a style, and making your own](docs/styles.png)

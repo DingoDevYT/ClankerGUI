@@ -1,9 +1,9 @@
-import { ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, Smartphone, Trash2 } from "lucide-react";
+import { ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { fileName, projectFolder, stylesFolder } from "../lib/conversation";
-import { chatLook, countHelpers, currentParts, projectColor, tintFor } from "../lib/crew";
-import { deleteChat, goHome, newChat, openChat, openHelper, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
+import { chatLook, chatTint, countHelpers, currentParts, projectColor } from "../lib/crew";
+import { deleteChat, goHome, newChat, openChat, openHelper, openSessionSettings, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { ClankFace, Mascot } from "./Mascot";
@@ -13,6 +13,7 @@ import { openProjectMenu, ProjectStyleMenu } from "./StylePicker";
 import { StyleSlot } from "./StyleSlot";
 import { Icon, IconButton, Menu, MenuItem } from "./ui";
 import { UpdateButton } from "./Updates";
+import { Usage } from "./Usage";
 
 const SHOWN = 6;
 
@@ -67,7 +68,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
         onDoubleClick={() => setEditing(true)}
         className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl pl-1.5 text-left"
       >
-        {icons === "clank" && <Mascot form={look.form} size={34} tint={tintFor(chat.id)} still={!running} />}
+        {icons === "clank" && <Mascot form={look.form} size={34} tint={chatTint(chat)} still={!running} />}
         {icons === "dot" && look.text && <span className={`ml-1 size-1.5 shrink-0 rounded-full bg-accent ${running ? "working-dot" : ""}`} />}
         <span data-part="chat-title" className={`truncate ${icons === "clank" ? "" : "first:pl-1"} ${active || look.text ? "font-semibold text-fg" : "text-muted"}`}>{chat.title}</span>
         <span className="sr-only">{look.text}</span>
@@ -81,7 +82,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
           onClick={() => openChat(chat.id).then(() => openHelper(null))}
           className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1 text-[0.8125rem] font-semibold text-fg tabular-nums"
         >
-          <ClankFace tint={tintFor(chat.id)} size={17} />
+          <ClankFace tint={chatTint(chat)} size={17} />
           {helpers}
         </button>
       )}
@@ -100,6 +101,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
           />
         )}
         <MenuItem icon={chat.pinned ? PinOff : Pin} name={chat.pinned ? "Unpin" : "Pin"} onSelect={() => pinChat(chat.id, !chat.pinned)} />
+        <MenuItem icon={SlidersHorizontal} name="Session settings" onSelect={() => openSessionSettings(chat.id)} />
         <MenuItem icon={Pencil} name="Rename" onSelect={() => setEditing(true)} />
         <MenuItem icon={Trash2} name="Delete" danger onSelect={() => setConfirming(true)} />
       </Menu>
@@ -245,6 +247,7 @@ export function Sidebar() {
       {!remote && <UpdateButton />}
       <div data-part="sidebar-bottom" className="flex items-center gap-1 p-2">
         <ProviderState />
+        <Usage />
         <OvernightButton />
         <IconButton icon={Settings} label="Settings (Ctrl+,)" onClick={() => useApp.setState({ settingsOpen: true })} />
       </div>

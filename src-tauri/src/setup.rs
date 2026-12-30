@@ -102,6 +102,9 @@ fn sending() -> Vec<String> {
     [rules("Bash", SENDING), rules("PowerShell", SENDING), rules("PowerShell", POWERSHELL_SENDING), tools].concat()
 }
 
+/// Goes before the brief when a chat's setup is changed later on.
+pub const CHANGED: &str = "The user changed the settings of this chat. They replace what you were told about it before.";
+
 /// Command line options that hold Claude to a setup. Denials beat questions, and both beat
 /// permissions, wherever they are written down, so the owner's own rules keep their force.
 /// `servers` are all the tool servers Claude would otherwise load.

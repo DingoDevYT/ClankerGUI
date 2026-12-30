@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
 import { folderName } from "../lib/conversation";
-import { chatLook, tintFor } from "../lib/crew";
+import { chatLook, chatTint, tintOf } from "../lib/crew";
 import {
   chatCount,
   chatsInWords,
@@ -107,7 +107,7 @@ function ChatChoice({ chat, checked, onChange }: { chat: ConversationMeta; check
   const look = useApp(useShallow((s) => chatLook(s, chat.id)));
   return (
     <label className="flex min-h-13 items-center gap-3">
-      <Mascot form={look.form} size={40} tint={tintFor(chat.id)} still />
+      <Mascot form={look.form} size={40} tint={chatTint(chat)} still />
       <span className="min-w-0 flex-1 leading-snug">
         <span className="block truncate">{chat.title}</span>
         <span className={`block truncate ${SMALL}`}>{look.text || folderName(chat.cwd)}</span>
@@ -275,10 +275,11 @@ function Sleeper({ id, night }: { id: string; night: OvernightState }) {
   const state = STATES[night.chats[id]];
   const title = useApp((s) => s.chats.find((c) => c.id === id)?.title);
   const look = useApp(useShallow((s) => chatLook(s, id)));
+  const tint = useApp((s) => tintOf(s, id));
   const running = useApp((s) => !!s.runs[id]) && night.chats[id] === "working";
   return (
     <div className="flex min-h-13 items-center gap-3">
-      <Mascot form={running ? look.form : state.form} size={40} tint={tintFor(id)} still={!running} />
+      <Mascot form={running ? look.form : state.form} size={40} tint={tint} still={!running} />
       <span className="min-w-0 flex-1 leading-snug">
         <span className="block truncate">{title}</span>
         <span className={`block truncate ${SMALL}`}>{running ? look.text : state.text}</span>

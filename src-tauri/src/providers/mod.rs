@@ -126,6 +126,8 @@ pub struct TurnRequest {
     /// Which of Settings::paces the chat runs at.
     pub pace: String,
     pub setup: Option<ChatSetup>,
+    /// What a session that goes on has to hear about a setup that was changed since.
+    pub news: Option<String>,
     pub cwd: PathBuf,
     pub resume: Option<Resume>,
     /// Earlier messages as plain text, for providers that keep no session of their own.

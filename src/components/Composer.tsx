@@ -138,13 +138,13 @@ export function Composer({ placeholder }: { placeholder: string }) {
               <span className="text-xs text-faint">{item.sending ? "Now" : i ? "Then" : "Next"}</span>
               <span className="min-w-0 flex-1 truncate">{item.text || `${item.attachments.length} attached`}</span>
               {item.sending ? (
-                <span className="pr-3 text-xs text-faint">Read after this step</span>
+                <span className="pr-3 text-xs text-faint">Sending…</span>
               ) : (
                 <>
                   {!item.text.startsWith("/") && (
                     <button
                       type="button"
-                      title="Claude reads this right after the step it is on, without stopping"
+                      title="Claude stops the step it is on and reads this at once"
                       onClick={() => sendNow(item.id)}
                       className="h-7 shrink-0 rounded-lg px-2.5 text-[0.8125rem] font-semibold text-accent-text hover:bg-hover"
                     >

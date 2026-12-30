@@ -155,6 +155,9 @@ export interface ConversationMeta {
   sessionId: string | null;
   updatedAt: number;
   pinned: boolean;
+  /** The form of Clank picked for it, and his colour; null leaves them to `restingForm` and `tintFor`. */
+  icon: string | null;
+  tint: number | null;
 }
 
 export interface Conversation extends ConversationMeta {
@@ -227,6 +230,9 @@ export interface Settings {
   loadouts: Loadout[];
   /** Skills picked on the setup screen, latest first. */
   recentSkills?: string[];
+  /** How the plan's usage shows in the sidebar, and which window; null goes by the style, and by the fuller one. */
+  usageLook: UsageLook | null;
+  usageWindow: UsageWindow["id"] | null;
   /** The look of the app, and of projects that have their own, by folder in lower case. See src/styles. */
   style: string;
   projectStyles: Record<string, string>;
@@ -267,11 +273,15 @@ export interface Snapshot {
   runs: Record<string, RunState>;
   queues: Record<string, QueuedMessage[]>;
   overnight: OvernightState | null;
+  /** How much of the plan is used, as last heard. */
+  usage: UsageWindow[];
   /** Chats that can be controlled from the Claude app right now, with their claude.ai address. */
   remoteLinks: Record<string, string>;
   /** Physical memory in the PC, in bytes. */
   totalMemory: number;
 }
+
+export type UsageLook = "ring" | "bar" | "number" | "off";
 
 /** One of the plan's usage limits, as the provider reports it. */
 export interface UsageWindow {
@@ -340,6 +350,7 @@ export type ServerEvent =
   | { type: "settings"; settings: Settings }
   | { type: "remoteLink"; id: string; url: string | null }
   | { type: "overnight"; state: OvernightState | null }
+  | { type: "usage"; usage: UsageWindow[] }
   | { type: "report"; report: MorningReport };
 
 export interface SendRequest {

@@ -2,7 +2,7 @@ import { ChevronDown, Folder, FolderOpen, Gauge, Hand, ListChecks, type LucideIc
 import { fileName, folderName, projectFolder, recentFolders } from "../lib/conversation";
 import { pickFolder, showFolder } from "../lib/platform";
 import { activeCatalog, activeChat, chatOptions, setOptions, useApp } from "../lib/store";
-import type { PaceId } from "../lib/types";
+import type { Choice, PaceId } from "../lib/types";
 import { ModelMenu, modelText } from "./ModelMenu";
 import { Icon, Menu, MenuItem, MenuLabel } from "./ui";
 
@@ -15,6 +15,21 @@ const MODE_ICONS: Record<string, LucideIcon> = {
   auto: ShieldCheck,
   bypassPermissions: ShieldOff,
 };
+
+/** What goes in a menu for choosing how much one chat asks. */
+export function ModeItems({ modes, mode, onPick }: { modes: Choice[]; mode: string; onPick: (mode: string) => void }) {
+  return modes.map((m) => (
+    <MenuItem
+      key={m.id}
+      icon={MODE_ICONS[m.id]}
+      name={m.name}
+      description={m.description}
+      checked={m.id === mode}
+      danger={m.id === "bypassPermissions"}
+      onSelect={() => onPick(m.id)}
+    />
+  ));
+}
 
 export function ModePicker() {
   const { provider, mode } = useApp(chatOptions);
@@ -34,17 +49,7 @@ export function ModePicker() {
       }
     >
       <MenuLabel>Permissions for this chat</MenuLabel>
-      {modes.map((m) => (
-        <MenuItem
-          key={m.id}
-          icon={MODE_ICONS[m.id]}
-          name={m.name}
-          description={m.description}
-          checked={m.id === mode}
-          danger={m.id === "bypassPermissions"}
-          onSelect={() => setOptions({ mode: m.id })}
-        />
-      ))}
+      <ModeItems modes={modes} mode={mode} onPick={(mode) => setOptions({ mode })} />
     </Menu>
   );
 }

@@ -12,6 +12,8 @@ import { StylePicker } from "./StylePicker";
 import { inSafety } from "./StyleSlot";
 import { Button, Icon, IconButton, Segments } from "./ui";
 import { Updates } from "./Updates";
+import { UsageSetting } from "./Usage";
+import { ZoomSetting } from "./Zoom";
 
 const THEMES: [Theme, string][] = [
   ["dark", "Dark"],
@@ -80,6 +82,8 @@ function General() {
         <div id="theme-label" className="font-semibold">Theme</div>
         <Segments labelledBy="theme-label" options={THEMES} value={settings.theme} onChange={(theme) => changeSettings({ theme })} />
       </div>
+      {!remote && <ZoomSetting />}
+      <UsageSetting />
       {!remote && <Updates />}
       {inPhoneApp() && (
         <a href="clankergui://phone" className="flex h-12 items-center justify-between rounded-xl bg-surface px-3.5 font-semibold hover:bg-hover">

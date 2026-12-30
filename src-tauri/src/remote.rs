@@ -598,13 +598,14 @@ impl Server {
                 Ok(json!(hub.save_image(&bytes)?))
             }
             // Only what the chat itself names or shows, so this cannot be used to look around the PC.
-            "media" => Ok(json!(hub.media(&text("conversationId")?, arg(params, "latest")?)?)),
+            "media" => Ok(json!(hub.media(&text("conversationId")?, arg(params, "which")?)?)),
             "media_file" => {
                 let path = text("path")?;
                 hub.check_file(&path, has_attachment)?;
                 Ok(json!(hub.shelf.put(path.as_ref())))
             }
             "pin_conversation" => Ok(json!(hub.pin(&text("id")?, arg(params, "pinned")?)?)),
+            "set_chat_icon" => Ok(json!(hub.set_icon(&text("id")?, arg(params, "icon")?, arg(params, "tint")?)?)),
             "read_text_file" => {
                 let path = text("path")?;
                 hub.check_file(&path, has_change)?;
@@ -871,6 +872,8 @@ mod tests {
             updated_at: 1,
             setup: None,
             pinned: false,
+            icon: None,
+            tint: None,
         };
         let messages = vec![
             json!({ "role": "user", "parts": [{ "type": "text", "text": path("secret.txt") }], "attachments": [path("shown.png")] }),

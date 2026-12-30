@@ -77,6 +77,17 @@ function Thread({ chat }: { chat: Conversation }) {
     toBottom();
   }, [chat.messages.length]);
 
+  const goTo = useApp((s) => s.goTo);
+  useEffect(() => {
+    if (!goTo) return;
+    useApp.setState({ goTo: null });
+    const message = content.current!.querySelector(`[data-message="${CSS.escape(goTo.message)}"]`);
+    const file = message?.querySelector(`[data-file="${CSS.escape(goTo.path)}"]`);
+    if (!message) return;
+    following.current = false;
+    (file ?? message).scrollIntoView({ block: file ? "center" : "start" });
+  }, [goTo]);
+
   const onScroll = () => {
     const box = scroller.current!;
     // Only scrolling up stops following: resizing the window moves the position too.
@@ -91,7 +102,7 @@ function Thread({ chat }: { chat: Conversation }) {
         <div ref={scroller} data-part="messages" onScroll={onScroll} className="scroll-area h-full px-6 max-md:px-4">
           <div ref={content} data-part="column" className={`${COLUMN} flex flex-col gap-6 pt-5 pb-4`}>
             {chat.messages.map((message) => (
-              <MessageView key={message.id} message={message} live={!!run && message === last} cwd={chat.cwd} chatId={chat.id} media={media?.[message.id]} />
+              <MessageView key={message.id} message={message} live={!!run && message === last} cwd={chat.cwd} media={media?.[message.id]} />
             ))}
           </div>
         </div>

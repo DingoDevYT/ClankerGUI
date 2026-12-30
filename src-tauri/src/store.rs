@@ -32,6 +32,10 @@ pub struct Settings {
     pub loadouts: Vec<Loadout>,
     /// Skills picked for chats, latest first.
     pub recent_skills: Vec<String>,
+    /// How the plan's usage shows in the sidebar, and which window of it; None goes by the style,
+    /// and by whichever window is fuller.
+    pub usage_look: Option<String>,
+    pub usage_window: Option<String>,
     /// The look of the whole app, and of projects that have their own, by folder in lower case.
     pub style: String,
     pub project_styles: BTreeMap<String, String>,
@@ -59,6 +63,8 @@ impl Default for Settings {
             total_cpu: DEFAULT_TOTAL_CPU,
             loadouts: vec![],
             recent_skills: vec![],
+            usage_look: None,
+            usage_window: None,
             style: "clanker".into(),
             project_styles: BTreeMap::new(),
             style_grants: BTreeMap::new(),
@@ -85,6 +91,11 @@ pub struct ConversationMeta {
     pub setup: Option<ChatSetup>,
     #[serde(default)]
     pub pinned: bool,
+    /// The form of Clank it was given, and his colour; None leaves them to the interface.
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub tint: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -121,7 +132,7 @@ pub struct Device {
     pub last_seen_at: Option<i64>,
 }
 
-const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned";
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint";
 
 fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
     Ok(ConversationMeta {
@@ -138,6 +149,8 @@ fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
         setup: row.get::<_, Option<String>>(9)?.map(|json| serde_json::from_str(&json).unwrap_or_default()),
         effort: row.get(10)?,
         pinned: row.get(11)?,
+        icon: row.get(12)?,
+        tint: row.get(13)?,
     })
 }
 
@@ -168,7 +181,9 @@ impl Store {
                  messages TEXT NOT NULL,
                  setup TEXT,
                  effort TEXT NOT NULL DEFAULT 'default',
-                 pinned INTEGER NOT NULL DEFAULT 0
+                 pinned INTEGER NOT NULL DEFAULT 0,
+                 icon TEXT,
+                 tint INTEGER
              );
              CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
@@ -198,17 +213,17 @@ impl Store {
                     .map_err(text)?;
             }
         }
-        // Databases from before chats had a pace.
-        if db.prepare("SELECT pace FROM conversations").is_err() {
-            db.execute_batch("ALTER TABLE conversations ADD COLUMN pace TEXT NOT NULL DEFAULT 'balanced'")
-                .map_err(text)?;
-        }
-        if db.prepare("SELECT setup FROM conversations").is_err() {
-            db.execute_batch("ALTER TABLE conversations ADD COLUMN setup TEXT").map_err(text)?;
-        }
-        if db.prepare("SELECT effort FROM conversations").is_err() {
-            db.execute_batch("ALTER TABLE conversations ADD COLUMN effort TEXT NOT NULL DEFAULT 'default'")
-                .map_err(text)?;
+        // What databases from before a chat had it do not have yet.
+        for (column, kind) in [
+            ("pace", "TEXT NOT NULL DEFAULT 'balanced'"),
+            ("setup", "TEXT"),
+            ("effort", "TEXT NOT NULL DEFAULT 'default'"),
+            ("icon", "TEXT"),
+            ("tint", "INTEGER"),
+        ] {
+            if db.prepare(&format!("SELECT {column} FROM conversations")).is_err() {
+                db.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {column} {kind}")).map_err(text)?;
+            }
         }
         Ok(Self(Mutex::new(db)))
     }
@@ -236,7 +251,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
                 [id],
-                |row| Ok((read_meta(row)?, row.get(12)?)),
+                |row| Ok((read_meta(row)?, row.get(14)?)),
             )
             .optional()
             .map_err(text)?;
@@ -263,7 +278,7 @@ impl Store {
         self.run(
             &format!(
                 "INSERT OR REPLACE INTO conversations ({META}, messages)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
             ),
             params![
                 m.id,
@@ -278,6 +293,8 @@ impl Store {
                 m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
                 m.effort,
                 m.pinned,
+                m.icon,
+                m.tint,
                 serde_json::to_string(&conversation.messages).map_err(text)?
             ],
         )
@@ -287,7 +304,7 @@ impl Store {
     pub fn save_meta(&self, m: &ConversationMeta) -> Result<(), String> {
         self.run(
             "UPDATE conversations SET title = ?2, provider = ?3, model = ?4, mode = ?5, pace = ?6, cwd = ?7,
-                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12 WHERE id = ?1",
+                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12, icon = ?13, tint = ?14 WHERE id = ?1",
             params![
                 m.id,
                 m.title,
@@ -301,6 +318,8 @@ impl Store {
                 m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
                 m.effort,
                 m.pinned,
+                m.icon,
+                m.tint,
             ],
         )
     }
@@ -465,6 +484,8 @@ mod tests {
                 updated_at: 1,
                 setup: None,
                 pinned: true,
+                icon: Some("rocket".into()),
+                tint: Some(3),
             },
             messages: vec![json!({ "role": "user", "text": "héllo 🤖" })],
         };
@@ -474,13 +495,15 @@ mod tests {
         chat.meta.setup = Some(ChatSetup { note: "n".into(), ..Default::default() });
         store.save(&chat).unwrap();
         assert_eq!(store.get("a").unwrap(), chat);
+        (chat.meta.icon, chat.meta.tint) = (None, Some(12));
+        store.save_meta(&chat.meta).unwrap();
         assert_eq!(store.list().unwrap(), vec![chat.meta]);
         store.delete("a").unwrap();
         assert!(store.list().unwrap().is_empty());
     }
 
     #[test]
-    fn older_databases_gain_a_pace() {
+    fn older_databases_gain_what_chats_have_now() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL,
@@ -491,6 +514,7 @@ mod tests {
         .unwrap();
         let mut chat = Store::init(db).unwrap().get("a").unwrap();
         assert_eq!((chat.meta.pace.as_str(), chat.meta.effort.as_str(), chat.meta.updated_at), ("balanced", "default", 1));
+        assert_eq!((&chat.meta.icon, chat.meta.tint), (&None, None));
         chat.meta.pace = "quiet".into();
         let store = Store::open(Path::new(":memory:")).unwrap();
         store.save(&chat).unwrap();

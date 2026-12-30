@@ -13,12 +13,12 @@ import { Icon } from "./ui";
 function UserMessage({ message }: { message: Message }) {
   const text = message.parts[0]?.type === "text" ? message.parts[0].text : "";
   return (
-    <div data-part="yours" className="flex flex-col items-end gap-1.5">
+    <div data-part="yours" data-message={message.id} className="flex flex-col items-end gap-1.5">
       <SetupLine message={message} />
       {!!message.attachments?.length && (
         <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
           {message.attachments.map((path) => (
-            <Attachment key={path} path={path} />
+            <Attachment key={path} path={path} among={message.attachments} />
           ))}
         </div>
       )}
@@ -56,8 +56,10 @@ function CrewRow({ helpers }: { helpers: Helper[] }) {
 
 const isHelper = (part: Part) => part.type === "tool" && !!part.helper;
 
-function AssistantMessage({ message, live, cwd, chatId, media }: Props) {
-  const helpers = useMemo(() => findHelpers(message.parts, chatId), [message.parts, chatId]);
+function AssistantMessage({ message, live, cwd, media }: Props) {
+  // The row below counts them and shows no colours.
+  const helpers = useMemo(() => findHelpers(message.parts, 0), [message.parts]);
+  const all = useMemo(() => media?.toSorted((a, b) => a.part - b.part), [media]);
   const nested = message.parts.filter((p): p is ToolPart => p.type === "tool" && !!p.parentId);
   const parts = message.parts.filter((p) => !p.parentId);
   const blocks: ReactNode[] = [];
@@ -81,10 +83,10 @@ function AssistantMessage({ message, live, cwd, chatId, media }: Props) {
     }
     // What these steps made, or this text names, shows right below them.
     const under = media?.filter((file) => parts.slice(first, i).includes(message.parts[file.part]));
-    if (under?.length) blocks.push(<Gallery key={`media ${first}`} files={under} />);
+    if (under?.length) blocks.push(<Gallery key={`media ${first}`} files={under} all={all} />);
   }
   return (
-    <div data-part="reply" className="flex flex-col gap-3">
+    <div data-part="reply" data-message={message.id} className="flex flex-col gap-3">
       {blocks}
       {message.error && (
         <div role="alert" className="flex items-start gap-2.5 rounded-2xl bg-surface px-4 py-3">
@@ -101,7 +103,6 @@ interface Props {
   message: Message;
   live: boolean;
   cwd: string | null;
-  chatId: string;
   media?: Media[];
 }
 

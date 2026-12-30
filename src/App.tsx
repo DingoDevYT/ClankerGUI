@@ -1,4 +1,4 @@
-import { ChevronLeft, PanelLeft, PanelRight, X } from "lucide-react";
+import { ChevronLeft, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
 import { type MouseEvent as Tap, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Chat } from "./components/Chat";
 import { LinkBanner } from "./components/LinkBanner";
@@ -6,15 +6,18 @@ import { Mascot } from "./components/Mascot";
 import { OvernightBar } from "./components/OvernightBar";
 import { PairScreen } from "./components/PairScreen";
 import { ModelPicker } from "./components/Pickers";
+import { SessionSettings } from "./components/SessionSettings";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Sidebar } from "./components/Sidebar";
 import { SidePanel } from "./components/SidePanel";
 import { StyledApp, StyleScope, StyleSlot } from "./components/StyleSlot";
 import { IconButton } from "./components/ui";
 import { WindowControls } from "./components/WindowControls";
+import { ZoomNote } from "./components/Zoom";
 import { closeNight, useNight } from "./lib/overnight";
 import { onPaste } from "./lib/paste";
-import { activeChat, attach, goHome, newChat, start, useApp } from "./lib/store";
+import { activeChat, attach, goHome, newChat, openSessionSettings, start, useApp } from "./lib/store";
+import { zoomKey } from "./lib/zoom";
 import { useLayout } from "./styles/runtime";
 
 // Settled by where the page was loaded, so it never changes.
@@ -31,6 +34,7 @@ const SHORTCUTS: Record<string, () => void> = {
 };
 
 function onKeyDown(event: KeyboardEvent) {
+  if (zoomKey(event)) return event.preventDefault();
   const run = event.ctrlKey && !event.altKey && !event.shiftKey ? SHORTCUTS[event.key.toLowerCase()] : undefined;
   // Reloading the page would drop messages that are still being written.
   const reload = import.meta.env.PROD && (event.key === "F5" || (event.ctrlKey && event.key.toLowerCase() === "r"));
@@ -108,7 +112,7 @@ onWidthChange(arrange);
 useApp.subscribe((s, old) => {
   if (s.link === "unpaired" && s.link !== old.link) return arrange();
   const moved = s.activeId !== old.activeId || s.fresh !== old.fresh;
-  const opened = (s.panel && !old.panel) || (s.settingsOpen && !old.settingsOpen);
+  const opened = (s.panel && !old.panel) || (s.settingsOpen && !old.settingsOpen) || (s.sessionSettings && !old.sessionSettings);
   if (s.sidebar && (moved || opened) && isPhone()) useApp.setState({ sidebar: false });
 });
 
@@ -125,9 +129,9 @@ function useBackButton(steps: number) {
     const timer = setTimeout(() => depth() > steps && history.go(steps - depth()), 100);
     const onPop = () => {
       if (depth() >= steps) return;
-      const { sidebar, panel, settingsOpen } = useApp.getState();
-      if (!sidebar && !panel && !settingsOpen && !useNight.getState().open) return goHome();
-      useApp.setState({ sidebar: false, panel: null, settingsOpen: false });
+      const { sidebar, panel, settingsOpen, sessionSettings } = useApp.getState();
+      if (!sidebar && !panel && !settingsOpen && !sessionSettings && !useNight.getState().open) return goHome();
+      useApp.setState({ sidebar: false, panel: null, settingsOpen: false, sessionSettings: null });
       closeNight();
     };
     addEventListener("popstate", onPop);
@@ -163,11 +167,12 @@ export default function App() {
   const sidebar = useApp((s) => s.sidebar);
   const panel = useApp((s) => s.panel);
   const settingsOpen = useApp((s) => s.settingsOpen);
+  const sessionSettings = useApp((s) => s.sessionSettings);
+  const activeId = useApp((s) => s.activeId);
   const problem = useApp((s) => s.problem);
   const title = useApp((s) => activeChat(s)?.title);
   // Home has its own heading, and lists the chats itself on a phone.
   const home = useApp((s) => !s.activeId && s.screen === "home");
-  const chatting = useApp((s) => !!s.activeId);
   // The setup screen has its own heading too, with a way back.
   const settingUp = useApp((s) => !s.activeId && s.screen === "setup");
   const phone = useSyncExternalStore(onWidthChange, isPhone);
@@ -175,7 +180,7 @@ export default function App() {
   const modelInHeader = useLayout("modelPicker") === "header";
   useBrowserPage();
   const night = useNight((s) => s.open);
-  useBackButton(phone ? Number(!home) + Number(sidebar || !!panel || settingsOpen || night) : 0);
+  useBackButton(phone ? Number(!home) + Number(sidebar || !!panel || settingsOpen || !!sessionSettings || night) : 0);
 
   useEffect(() => {
     if (!useApp.getState().ready) start();
@@ -200,9 +205,10 @@ export default function App() {
           {modelInHeader && <ModelPicker header />}
           <span data-part="title" className="pointer-events-none min-w-0 flex-1 truncate pl-2 font-semibold">{title}</span>
           <StyleSlot name="header" />
+          {activeId && <IconButton icon={SlidersHorizontal} label="Session settings" onClick={() => openSessionSettings(activeId)} />}
           {(phone || !panel) && (
             <>
-              {(chatting || !remote) && <IconButton icon={PanelRight} label="Show side panel (Ctrl+J)" onClick={togglePanel} />}
+              {(activeId || !remote) && <IconButton icon={PanelRight} label="Show side panel (Ctrl+J)" onClick={togglePanel} />}
               <WindowControls />
             </>
           )}
@@ -225,7 +231,9 @@ export default function App() {
       ) : (
         panel && <SidePanel tab={panel} />
       )}
+      <ZoomNote />
       {settingsOpen && <SettingsDialog />}
+      {sessionSettings && <SessionSettings key={sessionSettings} id={sessionSettings} />}
       {dropping && (
         <div className="absolute inset-0 z-30 grid place-items-center bg-bg/85">
           <div className="flex flex-col items-center gap-3 text-base">

@@ -1,36 +1,43 @@
 import { File, Folder, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, mediaUrl } from "../lib/api";
-import { fileName, mediaKind } from "../lib/conversation";
-import { Gallery } from "./Media";
+import { mediaUrl } from "../lib/api";
+import { mediaKind } from "../lib/conversation";
+import { plainName } from "../lib/media";
+import { type File as MediaFile, findMedia, Gallery } from "./Media";
 import { Icon } from "./ui";
 
-const known = new Map<string, Promise<string | null>>();
-function find(path: string) {
-  const looking = known.get(path) ?? api.mediaFile(path).catch(() => null);
-  known.set(path, looking);
-  // A phone may only see a picture once it has been sent, so a refusal can turn into a yes.
-  looking.then((id) => id ?? known.delete(path));
-  return looking;
+/** Those of these files that the page can show. */
+async function findAll(paths: string[]): Promise<MediaFile[]> {
+  const found = await Promise.all(paths.map(async (path) => ({ path, kind: mediaKind(path), id: await findMedia(path) })));
+  return found.filter((file): file is MediaFile => !!file.kind && !!file.id);
 }
 
 /** Pictures from this device, which can be shown without asking the PC for them. */
 const own = new Map<string, string>();
 export const rememberPicture = (path: string, picture: Blob) => own.set(path, URL.createObjectURL(picture));
 
+interface Props {
+  path: string;
+  /** Everything sent along with it, to look through once it is open. */
+  among?: string[];
+  onRemove?: () => void;
+}
+
 /** A file that goes with a message. Pictures, video and sound show as what they are. */
-export function Attachment({ path, onRemove }: { path: string; onRemove?: () => void }) {
+export function Attachment({ path, among = [path], onRemove }: Props) {
   const kind = mediaKind(path);
-  const [id, setId] = useState<string | null>(null);
+  const [files, setFiles] = useState<MediaFile[]>([]);
   useEffect(() => {
     let current = true;
-    if (kind) find(path).then((found) => current && setId(found));
+    if (kind) findAll(among).then((found) => current && setFiles(found));
     return () => {
       current = false;
     };
-  }, [path, kind]);
-  const name = fileName(path);
-  if (id && kind && !onRemove) return <Gallery files={[{ path, kind, id }]} small />;
+  }, [among.join("|"), kind]);
+  const name = plainName(path);
+  const file = files.find((f) => f.path === path);
+  if (file && !onRemove) return <Gallery files={[file]} all={files} small />;
+  const id = file?.id;
   const picture = kind === "image" ? (id ? mediaUrl(id) : own.get(path)) : undefined;
   const remove = onRemove && (
     <button
@@ -53,7 +60,7 @@ export function Attachment({ path, onRemove }: { path: string; onRemove?: () => 
   return (
     <span title={path} className="flex h-7 items-center gap-1.5 rounded-lg bg-hover pr-1.5 pl-2 text-[0.8125rem]">
       <Icon of={/\.[^\\/.]+$/.test(path) ? File : Folder} size={14} className="text-muted" />
-      <span className="max-w-52 truncate">{name.replace(/^\d{16,}-/, "")}</span>
+      <span className="max-w-52 truncate">{name}</span>
       {remove}
     </span>
   );

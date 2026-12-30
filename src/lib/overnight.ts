@@ -75,6 +75,9 @@ export const windowName = (id: UsageWindow["id"]) => (id === "seven_day" ? "week
 /** The weekly limit if the plan has one. */
 export const mainWindow = (usage: UsageWindow[]) => usage.find((w) => w.id === "seven_day") ?? usage[0];
 
+/** The limit that is closest to stopping you. */
+export const fuller = (usage: UsageWindow[]) => usage.reduce<UsageWindow | undefined>((most, w) => (most && most.percent >= w.percent ? most : w), undefined);
+
 /** Never at or below what is used already. */
 export const lowestLimit = (used: number) => Math.min(100, Math.floor(used) + 1);
 

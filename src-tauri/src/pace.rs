@@ -82,11 +82,11 @@ pub fn track(chat: &str, pace: &str, own_cpu: Option<u32>, kept: &Arc<Kept>) {
 }
 
 /// Applies new limits at once, even in the middle of a reply. Call it after saving
-/// settings, and with the chat and its new pace after changing a chat's pace.
-pub fn apply(settings: &Settings, change: Option<(&str, &str)>) {
+/// settings, and with the chat, its pace and its own share after changing either.
+pub fn apply(settings: &Settings, change: Option<(&str, &str, Option<u32>)>) {
     for (chat, Live { pace, own_cpu, kept }) in LIVE.lock().unwrap().iter_mut() {
-        if let Some((_, new)) = change.filter(|(id, _)| id == chat) {
-            *pace = new.into();
+        if let Some((_, new, cpu)) = change.filter(|(id, ..)| id == chat) {
+            (*pace, *own_cpu) = (new.into(), cpu);
         }
         if let Some(kept) = kept.upgrade() {
             kept.limit(limits(settings, pace, *own_cpu));

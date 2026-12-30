@@ -1,4 +1,4 @@
-import type { FormName } from "../mascot/forms.ts";
+import { type FormName, forms } from "../mascot/forms.ts";
 import type { Catalog, ChatOptions, ChatSetup, Choice, ConversationMeta, Loadout, PaceId, Settings } from "./types.ts";
 
 export type Job = NonNullable<ChatSetup["job"]>;
@@ -36,7 +36,16 @@ export const JOBS: JobInfo[] = [
   { id: "video", name: "Video", form: "camera", tint: 4, can: USUAL, skills: ["sot-video", "short"] },
 ];
 
+/** What Clank looks like in a chat that has nothing to do: as picked for it, or else as its job. */
+export function restingForm(chat?: Pick<ConversationMeta, "icon" | "setup">): FormName {
+  if (chat?.icon && Object.hasOwn(forms, chat.icon)) return chat.icon as FormName;
+  return JOBS.find((j) => j.id === chat?.setup?.job)?.form ?? "robot";
+}
+
 export const BLANK: ChatSetup = { job: null, goal: "", files: [], note: "", skills: [], tools: null, can: ASK, cpu: null };
+
+/** What a chat that skipped the setup screen goes by. Saved as it is, it changes nothing for Claude. */
+export const NO_SETUP: ChatSetup = { ...BLANK, can: { ...ASK, publish: "yes" } };
 
 /** Commands that steer the terminal app rather than teach Claude something. */
 const NOT_SKILLS = new Set(

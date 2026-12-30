@@ -30,6 +30,7 @@ export const api = {
   getConversation: (id: string) => call<FetchedConversation>("get_conversation", { id }),
   renameConversation: (id: string, title: string) => call<void>("rename_conversation", { id, title }),
   pinConversation: (id: string, pinned: boolean) => call<void>("pin_conversation", { id, pinned }),
+  setChatIcon: (id: string, icon: string | null, tint: number | null) => call<void>("set_chat_icon", { id, icon, tint }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
   setChatOptions: (conversationId: string, options: ChatOptions) =>
     call<void>("set_chat_options", { conversationId, options }),
@@ -50,8 +51,8 @@ export const api = {
     transport.call<string>("save_file", bytes, { headers: { name: base64(new TextEncoder().encode(name).buffer as ArrayBuffer) } }),
   /** Where files that were copied in Explorer are. */
   copiedFiles: () => call<string[]>("copied_files"),
-  /** What each reply of a chat shows, by message; `latest` looks at the last few only. */
-  media: (conversationId: string, latest: boolean) => call<Record<string, Media[]>>("media", { conversationId, latest }),
+  /** What a chat shows, by message: in its replies, in the `latest` few of them, or `all` there is, with what was sent. */
+  media: (conversationId: string, which: "shown" | "latest" | "all") => call<Record<string, Media[]>>("media", { conversationId, which }),
   mediaFile: (path: string) => call<string | null>("media_file", { path }),
   readTextFile: (path: string) => call<string>("read_text_file", { path }),
   /** Resolves to the address to put in the frame. */

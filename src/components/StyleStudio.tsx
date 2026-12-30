@@ -191,7 +191,7 @@ export function StyleStudio({ id }: { id: string }) {
           </div>
           <div ref={log} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pt-2 pb-4">
             {chat?.messages.map((message, i) => (
-              <MessageView key={message.id} message={message} live={running && i === chat.messages.length - 1} cwd={chat.cwd} chatId={chat.id} />
+              <MessageView key={message.id} message={message} live={running && i === chat.messages.length - 1} cwd={chat.cwd} />
             ))}
             {!chat && !running && (
               <div className="my-auto flex flex-col gap-2">

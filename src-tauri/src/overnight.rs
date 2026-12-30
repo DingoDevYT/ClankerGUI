@@ -937,11 +937,17 @@ impl Overnight {
     }
 
     fn heard(&self, windows: Vec<UsageWindow>) {
-        let usage = &mut *self.usage.lock().unwrap();
-        if !windows.is_empty() {
-            usage.heard_at = now_ms();
+        if windows.is_empty() {
+            return;
         }
-        windows.into_iter().for_each(|window| put(&mut usage.windows, window));
+        let now = {
+            let usage = &mut *self.usage.lock().unwrap();
+            usage.heard_at = now_ms();
+            windows.into_iter().for_each(|window| put(&mut usage.windows, window));
+            usage.windows.sort_by(|a, b| a.id.cmp(&b.id));
+            usage.windows.clone()
+        };
+        self.hub.show_usage(now);
     }
 
     fn known(&self, max_age: i64) -> Option<Vec<UsageWindow>> {

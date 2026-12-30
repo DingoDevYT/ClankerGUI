@@ -54,7 +54,7 @@ const meta = (id: string, patch: Partial<ConversationMeta> = {}): ConversationMe
   cwd: null,
   sessionId: null,
   updatedAt: 1,
-  pinned: false,
+  pinned: false, icon: null, tint: null,
   ...patch,
 });
 const text = (value: string): ProviderEvent => ({ type: "textDelta", text: value, parentId: null });
@@ -75,6 +75,7 @@ const snapshot = (patch: Partial<Snapshot> = {}): Snapshot => ({
   runs: {},
   queues: {},
   overnight: null,
+  usage: [],
   remoteLinks: {},
   totalMemory: 0,
   ...patch,

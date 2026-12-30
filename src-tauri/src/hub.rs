@@ -24,13 +24,14 @@ use crate::{
     conversation::{apply_to, has_attachment, is_image, message_text, title},
     images, job,
     media::{self, Lookup, Media, Shelf},
+    overnight::UsageWindow,
     pace,
     providers::{
         Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
         ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
         claude_past::{self, Past},
     },
-    setup::{Can, ChatSetup, Leave, usual},
+    setup::{CHANGED, Can, ChatSetup, Leave, usual},
     store::{Conversation, ConversationMeta, Device, Origin, Settings, Store},
     util::{now_ms, random, uuid},
 };
@@ -48,6 +49,7 @@ const CARRY_ON: &str = "ClankerGUI was updated, which cut you off in the middle 
     Commands and servers you had running in the background have ended, so start the ones you still need again.";
 /// Replies that can still gain media: the one being written, and those a message was sent into.
 const LATEST: usize = 3;
+const MAX_ICON: usize = 20;
 const BYPASS: &str = "bypassPermissions";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -111,6 +113,18 @@ pub struct RunState {
     permissions: Vec<Value>,
 }
 
+/// Which media of a chat to look for.
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Which {
+    /// What its replies show.
+    Shown,
+    /// The same, but only the last few replies.
+    Latest,
+    /// Everything its messages hold, however much that is.
+    All,
+}
+
 #[derive(Serialize)]
 pub struct FetchedConversation {
     #[serde(flatten)]
@@ -129,6 +143,7 @@ pub struct Snapshot {
     runs: HashMap<String, RunState>,
     queues: HashMap<String, Vec<QueuedMessage>>,
     overnight: Option<Value>,
+    usage: Vec<UsageWindow>,
     remote_links: HashMap<String, String>,
     /// How much memory the PC has, in bytes.
     total_memory: u64,
@@ -147,6 +162,7 @@ pub enum ServerEvent {
     QueueReturned { id: String, client: String, draft: Draft },
     Settings { settings: Settings },
     Overnight { state: Option<Value> },
+    Usage { usage: Vec<UsageWindow> },
     Report { report: Value },
     RemoteLink { id: String, url: Option<String> },
 }
@@ -214,6 +230,7 @@ impl Link {
                     ServerEvent::QueueReturned { .. }
                     | ServerEvent::Settings { .. }
                     | ServerEvent::Overnight { .. }
+                    | ServerEvent::Usage { .. }
                     | ServerEvent::Report { .. }
                     | ServerEvent::RemoteLink { .. }
                         if *alerts =>
@@ -277,6 +294,8 @@ struct State {
     /// Drafts to give back to clients that are away, such as a phone that went to sleep.
     unclaimed: Vec<(Client, ServerEvent)>,
     overnight: Option<Value>,
+    /// How much of the plan is used, as last heard.
+    usage: Vec<UsageWindow>,
     /// Where the Claude app can control a chat, for chats that allow it.
     remote_links: HashMap<String, String>,
     /// Counts `TurnEvents` batches.
@@ -442,6 +461,7 @@ impl Hub {
             runs: state.runs.iter().map(|(id, run)| (id.clone(), run.state.clone())).collect(),
             queues: state.queues.clone(),
             overnight: state.overnight.clone(),
+            usage: state.usage.clone(),
             remote_links: state.remote_links.clone(),
             total_memory: job::total_memory(),
         };
@@ -556,6 +576,8 @@ impl Hub {
                         updated_at: past.updated_at,
                         setup: None,
                         pinned: past.pinned,
+                        icon: None,
+                        tint: None,
                     };
                     self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                     self.store.save_origin(&Origin {
@@ -635,8 +657,20 @@ impl Hub {
         })
     }
 
+    /// Which form of Clank stands for the chat, and in which colour; None leaves it to the interface.
+    pub fn set_icon(&self, id: &str, icon: Option<String>, tint: Option<u8>) -> Result<(), String> {
+        let plain = |icon: &String| icon.len() <= MAX_ICON && icon.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !icon.as_ref().is_none_or(plain) {
+            return Err("There is no such icon.".into());
+        }
+        self.change(id, |meta| {
+            (meta.icon, meta.tint) = (icon, tint);
+            Ok(())
+        })
+    }
+
     pub fn set_options(&self, id: &str, options: ChatOptions, client: &Client) -> Result<(), String> {
-        let pace = options.pace.clone();
+        let (pace, cpu) = (options.pace.clone(), options.setup.as_ref().and_then(|setup| setup.cpu));
         let picked = Picked { model: options.model.clone(), effort: options.effort.clone(), mode: options.mode.clone() };
         self.change(id, |meta| {
             if let Client::Phone(_) = client {
@@ -651,7 +685,7 @@ impl Hub {
         if let Some(run) = self.state.lock().unwrap().runs.get(id) {
             let _ = run.changes.send(picked);
         }
-        pace::apply(&self.store.settings()?, Some((id, &pace)));
+        pace::apply(&self.store.settings()?, Some((id, &pace, cpu)));
         Ok(())
     }
 
@@ -721,8 +755,10 @@ impl Hub {
                 let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
                 let title = title(&draft.text, &draft.attachments);
                 let (session_id, updated_at) = (None, now_ms());
-                let meta =
-                    ConversationMeta { id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned: false };
+                let (pinned, icon, tint) = (false, None, None);
+                let meta = ConversationMeta {
+                    id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned, icon, tint,
+                };
                 Conversation { meta, messages: vec![] }
             }
         };
@@ -736,14 +772,16 @@ impl Hub {
             role: m["role"].as_str().unwrap_or_default().into(),
             text: message_text(m),
         });
+        let news = news(&chat, &draft.text);
         let request = TurnRequest {
             prompt,
             images,
+            news: news.clone(),
             history: history.filter(|m| !m.text.is_empty()).collect(),
             ..self.request(&chat.meta)
         };
         let (id, provider) = (chat.meta.id.clone(), chat.meta.provider.clone());
-        let control = self.begin(state, chat, Some(&draft));
+        let control = self.begin(state, chat, Some(&draft), news);
         let turn = control.turn.id.clone();
         let (sender, inbox) = unbounded_channel();
         let events: EventSink = Arc::new(move |event| {
@@ -766,7 +804,7 @@ impl Hub {
         }
         let chat = self.store.get(id).ok()?;
         let draft = text.map(|text| Draft { text, attachments: vec![] });
-        let control = self.begin(state, chat, draft.as_ref());
+        let control = self.begin(state, chat, draft.as_ref(), None);
         Some(self.follow_outside(id, control))
     }
 
@@ -804,14 +842,14 @@ impl Hub {
         (events, control)
     }
 
-    /// Adds the messages of a new turn and tells every client.
-    fn begin(&self, state: &mut State, mut chat: Conversation, draft: Option<&Draft>) -> TurnControl {
+    /// Adds the messages of a new turn and tells every client. `news` is what the provider is told
+    /// about the chat's setup along with the message.
+    fn begin(&self, state: &mut State, mut chat: Conversation, draft: Option<&Draft>, news: Option<String>) -> TurnControl {
         let turn = Turn { id: random::<16>(), started_at: now_ms() };
         let user = draft.map(|draft| {
             let mut user = user_message(draft);
-            let setup = chat.meta.setup.as_ref().filter(|_| chat.messages.is_empty());
-            if let Some(brief) = setup.and_then(|setup| setup.brief(&draft.text)) {
-                user["setup"] = json!(brief);
+            if let Some(news) = news {
+                user["setup"] = json!(news);
             }
             user
         });
@@ -1036,7 +1074,7 @@ impl Hub {
         let settings = match client {
             Client::Phone(_) => {
                 let current = self.store.settings()?;
-                let Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, .. } = wanted;
+                let Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, usage_look, usage_window, .. } = wanted;
                 if !["dark", "light", "system"].contains(&theme.as_str()) {
                     return Err("There is no such theme.".into());
                 }
@@ -1050,7 +1088,7 @@ impl Hub {
                         self.check_folder(loadout.cwd.as_deref().unwrap_or_default())?;
                     }
                 }
-                Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, ..current }
+                Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, usage_look, usage_window, ..current }
             }
             _ => wanted,
         };
@@ -1081,6 +1119,7 @@ impl Hub {
             mode: meta.mode.clone(),
             pace: meta.pace.clone(),
             setup: meta.setup.clone(),
+            news: None,
             cwd: cwd.map_or_else(|| self.workspace.clone(), PathBuf::from),
             resume,
             history: vec![],
@@ -1135,19 +1174,21 @@ impl Hub {
         images::save_file(&self.images, name, bytes)
     }
 
-    /// The pictures, video and sound that belong in a chat's replies, by message. While Claude
-    /// works this is asked for often, and then only the `latest` replies can have changed.
-    pub fn media(&self, id: &str, latest: bool) -> Result<HashMap<String, Vec<Media>>, String> {
+    /// The pictures, video and sound that belong in a chat, by message. While Claude works this is
+    /// asked for often, and then only the `Latest` replies can have changed.
+    pub fn media(&self, id: &str, which: Which) -> Result<HashMap<String, Vec<Media>>, String> {
         let pick = |chat: &Conversation| {
-            let replies = chat.messages.iter().rev().filter(|m| m["role"] == "assistant");
-            let mut replies: Vec<Value> = replies.take(if latest { LATEST } else { usize::MAX }).cloned().collect();
-            replies.reverse();
-            (chat.meta.cwd.clone(), replies)
+            let (replies, sent): (Vec<&Value>, Vec<&Value>) = chat.messages.iter().partition(|m| m["role"] == "assistant");
+            let skipped = if which == Which::Latest { replies.len().saturating_sub(LATEST) } else { 0 };
+            let copy = |messages: &[&Value]| messages.iter().copied().cloned().collect::<Vec<_>>();
+            (chat.meta.cwd.clone(), copy(&replies[skipped..]), if which == Which::All { copy(&sent) } else { vec![] })
         };
         let running = self.state.lock().unwrap().runs.get(id).map(|run| pick(&run.chat));
-        let (cwd, replies) = running.map_or_else(|| self.store.get(id).map(|chat| pick(&chat)), Ok)?;
+        let (cwd, replies, sent) = running.map_or_else(|| self.store.get(id).map(|chat| pick(&chat)), Ok)?;
         let cwd = cwd.filter(|c| !c.is_empty()).map_or_else(|| self.workspace.clone(), PathBuf::from);
-        Ok(media::in_replies(&replies, &mut Lookup::new(cwd), &self.shelf))
+        let mut found = media::in_replies(&replies, which == Which::All, &mut Lookup::new(cwd), &self.shelf);
+        found.extend(media::attached(&sent, &self.shelf));
+        Ok(found)
     }
 
     /// Keeps a page for showing in a frame, and returns its id.
@@ -1191,11 +1232,11 @@ impl Hub {
     fn check_options(&self, options: &ChatOptions, current: Option<&ConversationMeta>) -> Result<(), String> {
         let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
         self.check_choices(provider, model, effort, mode, pace, current.map(|m| m.mode.as_str()))?;
-        match (current, setup) {
-            (Some(meta), setup) if meta.setup != *setup => {
-                return Err("Phones cannot change what a chat was allowed to do when it started.".into());
-            }
-            (None, Some(setup)) => check_can(&setup.can)?,
+        let before = current.and_then(|meta| meta.setup.as_ref());
+        match setup {
+            None if before.is_some() => return Err("Phones cannot take a chat's limits away.".into()),
+            // As with a new chat. What the PC allowed stays allowed.
+            Some(setup) if before.is_none_or(|before| before.can.run != setup.can.run) => check_can(&setup.can)?,
             _ => {}
         }
         self.check_folder(cwd.as_deref().unwrap_or_default())
@@ -1225,6 +1266,21 @@ impl Hub {
             || queued.any(|q| shown(&json!(q), path))
             || self.store.messages_with(path)?.iter().flatten().any(|m| shown(m, path)))
     }
+}
+
+/// What has to be said about a chat's setup along with this message: everything in a new session,
+/// and later on only what was changed since it was last told.
+fn news(chat: &Conversation, message: &str) -> Option<String> {
+    let brief = |message: &str| chat.meta.setup.as_ref().and_then(|setup| setup.brief(message));
+    if chat.meta.session_id.is_none() {
+        return brief(message);
+    }
+    let last = chat.messages.iter().rfind(|m| m["setup"].is_string()).or(chat.messages.first());
+    let told = last.and_then(|m| m["setup"].as_str()).unwrap_or_default();
+    // The goal is left out where it is the message itself, so the two are compared for the same message.
+    let now = brief(&last.map(message_text).unwrap_or_default()).unwrap_or_default();
+    let changed = told.strip_prefix(CHANGED).unwrap_or(told).trim_start() != now;
+    changed.then(|| [Some(CHANGED.into()), brief(message)].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
 }
 
 fn user_message(Draft { text, attachments }: &Draft) -> Value {
@@ -1301,6 +1357,14 @@ impl Hub {
         state.emit(ServerEvent::Overnight { state: night });
     }
 
+    pub fn show_usage(&self, usage: Vec<UsageWindow>) {
+        let state = &mut *self.state.lock().unwrap();
+        if state.usage != usage {
+            state.usage = usage.clone();
+            state.emit(ServerEvent::Usage { usage });
+        }
+    }
+
     /// Passes text to the reply being written, which reads it at its next step.
     pub fn note(&self, id: &str, text: &str) {
         if let Some(run) = self.state.lock().unwrap().runs.get(id) {
@@ -1309,11 +1373,13 @@ impl Hub {
     }
 
     pub fn set_pace(&self, id: &str, pace: &str) -> Result<(), String> {
+        let mut cpu = None;
         self.change(id, |meta| {
             meta.pace = pace.into();
+            cpu = meta.setup.as_ref().and_then(|setup| setup.cpu);
             Ok(())
         })?;
-        pace::apply(&self.store.settings()?, Some((id, pace)));
+        pace::apply(&self.store.settings()?, Some((id, pace, cpu)));
         Ok(())
     }
 }
@@ -1560,10 +1626,16 @@ pub mod tests {
         assert!(messages[0]["setup"].as_str().unwrap().starts_with("Good to know: n"));
         assert_eq!((messages[2].get("setup"), message_text(&messages[2])), (None, "two".into()));
 
-        assert!(hub.set_options("c", careful.clone(), &phone("p")).is_ok());
-        for looser in [options(), with(Leave::Ask, Leave::Yes)] {
+        // A phone may change what it could have chosen itself, and nothing the PC let loose comes back.
+        assert!(hub.set_options("c", with(Leave::Ask, Leave::Ask), &phone("p")).is_ok());
+        for looser in [options(), with(Leave::Yes, Leave::No)] {
             assert!(hub.set_options("c", looser, &phone("p")).is_err());
         }
+        let loose = with(Leave::Yes, Leave::No);
+        hub.set_options("c", loose.clone(), &Client::Desktop).unwrap();
+        assert!(hub.set_options("c", loose.clone(), &phone("p")).is_ok());
+        assert!(hub.set_options("c", with(Leave::Ask, Leave::No), &phone("p")).is_ok());
+        assert!(hub.set_options("c", loose, &phone("p")).is_err());
         let start = |client| hub.send("d".into(), draft("hi", &[]), Some(with(Leave::Yes, Leave::No)), client);
         assert!(start(phone("p")).is_err() && start(Client::Desktop).is_ok());
 
@@ -1582,6 +1654,51 @@ pub mod tests {
         for refused in [loadout("3", "x", with(Leave::Yes, Leave::No), None), loadout("1", "x", careful, Some("C:\\"))] {
             assert!(save(&[refused], phone("p")).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn a_setup_is_told_again_once_it_has_changed() {
+        let hub = hub();
+        let mut events = hub.listen();
+        let with = |goal: &str, note: &str| {
+            let can = Can { publish: Leave::Yes, ..Default::default() };
+            ChatOptions { setup: Some(ChatSetup { goal: goal.into(), note: note.into(), can, ..Default::default() }), ..options() }
+        };
+        let mut say = async |text: &str, change: Option<ChatOptions>| {
+            if let Some(options) = change {
+                hub.set_options("c", options, &Client::Desktop).unwrap();
+            }
+            hub.send("c".into(), draft(text, &[]), Some(with("Build it", "")), Client::Desktop).unwrap();
+            until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+            let messages = hub.store.get("c").unwrap().messages;
+            messages[messages.len() - 2]["setup"].as_str().map(String::from)
+        };
+        // The goal is the message itself, so there is nothing more to say.
+        assert_eq!(say("Build it", None).await, None);
+        assert_eq!(say("Go on", None).await, None);
+        let changed = |rest: &str| Some(format!("{CHANGED}{rest}"));
+        assert_eq!(say("Go on", Some(with("Build it", "In red"))).await, changed("\n\nGoal: Build it\n\nGood to know: In red"));
+        assert_eq!(say("Go on", None).await, None);
+        assert_eq!(say("Build it bigger", Some(with("Build it", "In blue"))).await, changed("\n\nGood to know: In blue"));
+        assert_eq!(say("Go on", None).await, None);
+        assert_eq!(say("Go on", Some(with("", ""))).await, changed(""));
+        assert_eq!(say("Go on", None).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_chat_can_have_an_icon_of_its_own() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "hi", Client::Desktop);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        hub.set_icon("c", Some("rocket".into()), Some(4)).unwrap();
+        until(&mut events, |e| matches!(e, ServerEvent::Chat { meta } if meta.tint == Some(4))).await;
+        assert_eq!(hub.store.get("c").unwrap().meta.icon.as_deref(), Some("rocket"));
+        for odd in ["", "<b>"].into_iter().map(String::from).chain(["x".repeat(MAX_ICON + 1)]).skip(1) {
+            assert!(hub.set_icon("c", Some(odd), None).is_err());
+        }
+        hub.set_icon("c", None, None).unwrap();
+        assert_eq!(hub.store.get("c").unwrap().meta.tint, None);
     }
 
     #[tokio::test]

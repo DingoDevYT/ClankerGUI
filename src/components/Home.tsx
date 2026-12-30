@@ -3,11 +3,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type FormName, forms } from "../mascot/forms";
 import { tintColor } from "../mascot/engine";
-import { api } from "../lib/api";
-import { chatLook, currentParts, findHelpers, tintFor } from "../lib/crew";
-import { answerPermission, newChat, openChat, useApp } from "../lib/store";
+import { chatLook, currentParts, findHelpers, tintOf } from "../lib/crew";
+import { mainWindow } from "../lib/overnight";
+import { answerPermission, newChat, openChat, readUsage, useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
-import type { UsageWindow } from "../lib/types";
 import { useStyles } from "../styles/runtime";
 import { Conveyor } from "./Conveyor";
 import { Mascot } from "./Mascot";
@@ -66,11 +65,12 @@ function Worker({ id, size }: { id: string; size: number }) {
   const chat = useApp((s) => s.open[id]);
   const title = useApp((s) => s.chats.find((c) => c.id === id)?.title);
   const run = useApp((s) => s.runs[id]);
-  const helpers = useMemo(() => findHelpers(currentParts(chat?.messages, run), id), [chat?.messages, run?.startedAt, id]);
+  const tint = useApp((s) => tintOf(s, id));
+  const helpers = useMemo(() => findHelpers(currentParts(chat?.messages, run), tint), [chat?.messages, run?.startedAt, tint]);
   return (
     <div className="flex h-28 shrink-0 items-end gap-1">
       <button type="button" title={`${title}\n${look.text}`} aria-label={`${title}: ${look.text}`} onClick={() => openChat(id)} className="touch-small relative rounded-3xl">
-        <Mascot form={look.form} size={size} tint={tintFor(id)} />
+        <Mascot form={look.form} size={size} tint={tint} />
       </button>
       <div className="mb-1">
         <Conveyor helpers={helpers} live cwd={chat?.cwd ?? null} size={30} />
@@ -89,6 +89,7 @@ const CRATES = [
 function Workshop({ running, done }: { running: string[]; done: string[] }) {
   const { greeting, sky, light } = useSky();
   const name = useApp((s) => s.settings.name);
+  const crates = useApp(useShallow((s) => done.slice(0, CRATES.length).map((id) => tintOf(s, id))));
   return (
     <section aria-label="Workshop" data-part="workshop" className="relative h-72 shrink-0 overflow-hidden rounded-[2rem] bg-surface max-md:-mx-4 max-md:rounded-t-none">
       <h1 data-part="greeting" className="relative z-10 px-5 pt-4 text-2xl font-bold tracking-[-0.02em]">{name ? `${greeting}, ${name}` : greeting}</h1>
@@ -98,8 +99,8 @@ function Workshop({ running, done }: { running: string[]; done: string[] }) {
       <div aria-hidden="true">
         {done.length > 0 && (
           <div title="Finished today" className="absolute top-20 left-7 flex h-10 items-end gap-1.5 rounded-b border-b-[7px] border-line px-2.5">
-            {done.slice(0, CRATES.length).map((id, i) => (
-              <span key={id} style={{ "--c": tintColor(tintFor(id)), width: CRATES[i][0], height: CRATES[i][1] } as object} className="parcel" />
+            {crates.map((tint, i) => (
+              <span key={i} style={{ "--c": tintColor(tint), width: CRATES[i][0], height: CRATES[i][1] } as object} className="parcel" />
             ))}
           </div>
         )}
@@ -121,13 +122,14 @@ export function NeedsYou({ id }: { id: string }) {
   const trusted = useStyles((s) => s.look.builtIn);
   const chat = useApp((s) => s.chats.find((c) => c.id === id));
   const request = useApp((s) => s.runs[id]?.permissions[0]);
+  const tint = useApp((s) => tintOf(s, id));
   if (!chat || !request) return null;
   const plan = request.tool === "ExitPlanMode";
   const { target } = describeTool(request.tool, request.input, chat.cwd);
   return (
     <section aria-label={`${chat.title} needs you`} data-part="needs-you" className="rounded-3xl bg-accent p-3 text-accent-ink">
       <div className="flex items-center gap-3 px-1 pb-3">
-        <Mascot form="padlock" size={58} tint={tintFor(id)} />
+        <Mascot form="padlock" size={58} tint={tint} />
         <div className="min-w-0">
           <h2 className="truncate text-base font-bold">{chat.title}</h2>
           <p className="line-clamp-2 wrap-anywhere">
@@ -155,10 +157,10 @@ export function Home() {
   const running = useApp(useShallow((s) => Object.keys(s.runs)));
   const asking = useApp(useShallow((s) => Object.keys(s.runs).filter((id) => s.runs[id].permissions.length)));
   const done = useApp(useShallow((s) => s.chats.filter((c) => !s.runs[c.id] && isToday(c.updatedAt)).map((c) => c.id)));
-  const [usage, setUsage] = useState<UsageWindow>();
+  const usage = mainWindow(useApp((s) => s.usage));
   const ready = useApp((s) => s.status?.ready);
   useEffect(() => {
-    if (ready) api.usage().then((all) => setUsage(all.find((w) => w.id === "seven_day") ?? all[0]), () => {});
+    if (ready) readUsage();
   }, [ready, running.length]);
   const working = running.length - asking.length;
   return (

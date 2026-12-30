@@ -17,24 +17,32 @@ const DARK: Palette = {
   ink: [35, 32, 29],
   hot: [232, 111, 69],
 };
-/** Body colours, light plate then dark plate. The first is Scrap's own. */
-const TINTS: [Palette["main"], Palette["deep"]][] = [
-  [DARK.main, DARK.deep],
-  [[120, 188, 242], [68, 130, 196]],
-  [[126, 211, 162], [66, 156, 110]],
-  [[244, 152, 178], [194, 96, 128]],
-  [[184, 158, 244], [130, 102, 196]],
-  [[240, 138, 98], [188, 88, 54]],
-  [[98, 206, 208], [44, 148, 154]],
-  [[190, 212, 96], [138, 160, 52]],
-  [[206, 210, 218], [140, 146, 160]],
-  [[214, 162, 116], [160, 108, 68]],
+/** Body colours: a name, the light plate, then the dark plate. Saved by position, so add new ones at the end. */
+const TINTS: [string, Palette["main"], Palette["deep"]][] = [
+  ["Yellow", DARK.main, DARK.deep],
+  ["Sky", [120, 188, 242], [68, 130, 196]],
+  ["Green", [126, 211, 162], [66, 156, 110]],
+  ["Pink", [244, 152, 178], [194, 96, 128]],
+  ["Purple", [184, 158, 244], [130, 102, 196]],
+  ["Orange", [240, 138, 98], [188, 88, 54]],
+  ["Teal", [98, 206, 208], [44, 148, 154]],
+  ["Lime", [190, 212, 96], [138, 160, 52]],
+  ["Silver", [206, 210, 218], [140, 146, 160]],
+  ["Caramel", [214, 162, 116], [160, 108, 68]],
+  ["Red", [228, 90, 90], [172, 50, 56]],
+  ["Blue", [94, 130, 236], [58, 86, 180]],
+  ["Forest", [78, 158, 98], [44, 108, 64]],
+  ["Magenta", [214, 92, 196], [154, 54, 142]],
+  ["Brown", [156, 112, 86], [108, 74, 54]],
+  ["Graphite", [116, 121, 133], [74, 78, 90]],
 ];
-export const TINT_COUNT = TINTS.length;
-export const tintColor = (tint: number) => `rgb(${TINTS[tint % TINTS.length][0].join(" ")})`;
+/** How many of them are given out by themselves; the others have to be picked. */
+export const TINT_COUNT = 10;
+export const TINT_NAMES = TINTS.map(([name]) => name);
+export const tintColor = (tint: number) => `rgb(${TINTS[tint % TINTS.length][1].join(" ")})`;
 
 function paletteFor(light: boolean, tint: number): Palette {
-  const [main, deep] = TINTS[tint % TINTS.length];
+  const [, main, deep] = TINTS[tint % TINTS.length];
   // Cream plates would vanish on a light page.
   return { ...DARK, main, deep, pale: light ? [205, 189, 158] : DARK.pale };
 }

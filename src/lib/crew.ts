@@ -1,8 +1,9 @@
 import { TINT_COUNT, tintColor } from "../mascot/engine";
 import type { FormName } from "../mascot/forms";
+import { restingForm } from "./setup";
 import type { useApp } from "./store";
 import { describeTool, statusLine, thinkingLook } from "./tools";
-import type { HelperInfo, Message, Part, RunState, ToolPart } from "./types";
+import type { ConversationMeta, HelperInfo, Message, Part, RunState, ToolPart } from "./types";
 
 type AppState = ReturnType<typeof useApp.getState>;
 
@@ -21,11 +22,15 @@ export interface Helper extends HelperInfo {
   steps: ToolPart[];
 }
 
-/** The same chat always gets the same colour. */
-export const tintFor = (id: string) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % TINT_COUNT;
+/** The colour that goes with a name: always the same one. */
+const tintFor = (id: string) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % TINT_COUNT;
 
-export function findHelpers(parts: Part[], chatId: string): Helper[] {
-  const own = tintFor(chatId);
+/** A chat's colour: the one picked for it, or else the one that goes with its id. */
+export const chatTint = ({ id, tint }: Pick<ConversationMeta, "id" | "tint">) => tint ?? tintFor(id);
+export const tintOf = (s: AppState, id: string) => chatTint(s.chats.find((c) => c.id === id) ?? { id, tint: null });
+
+/** The helpers in a reply. `own` is the chat's colour. */
+export function findHelpers(parts: Part[], own: number): Helper[] {
   return parts
     .filter((p): p is ToolPart & { helper: HelperInfo } => p.type === "tool" && !!p.helper)
     .map(({ id, helper, input, output }, i) => {
@@ -95,7 +100,7 @@ export function chatLook(s: AppState, id: string): Look {
   if (run && last) return replyLook(currentParts(chat.messages, run), run.status, chat.cwd);
   if (run) return { form: "gear", text: "Working" };
   if (last?.error) return { form: "heap", text: s.unread[id] ? "Something went wrong" : "" };
-  return s.unread[id] ? { form: "star", text: "Finished" } : { form: "robot", text: "" };
+  return s.unread[id] ? { form: "star", text: "Finished" } : { form: restingForm(chat ?? s.chats.find((c) => c.id === id)), text: "" };
 }
 
 export function duration(ms: number) {

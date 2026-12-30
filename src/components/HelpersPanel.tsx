@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert } from "lucide-react";
-import { duration, findHelpers, type Helper, helperLook } from "../lib/crew";
+import { chatTint, duration, findHelpers, type Helper, helperLook } from "../lib/crew";
 import { openHelper, useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import type { Conversation, Part, ToolPart } from "../lib/types";
@@ -140,7 +140,8 @@ export function HelpersPanel({ chat }: { chat: Conversation }) {
     const crews = chat.messages.filter((m) => m.parts.some((p) => p.type === "tool" && p.helper));
     return crews.find((m) => m.parts.some((p) => p.type === "tool" && p.id === wanted)) ?? crews.at(-1);
   }, [chat.messages, wanted]);
-  const helpers = useMemo(() => (reply ? findHelpers(reply.parts, chat.id) : []), [reply, chat.id]);
+  const tint = chatTint(chat);
+  const helpers = useMemo(() => (reply ? findHelpers(reply.parts, tint) : []), [reply, tint]);
   if (!reply) {
     return (
       <div className="m-auto flex max-w-64 flex-col items-center gap-3 px-4 pb-16 text-center text-muted">

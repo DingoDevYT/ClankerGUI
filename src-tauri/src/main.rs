@@ -27,7 +27,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot};
+use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot, Which};
 use media::Media;
 use overnight::{Overnight, Plan, UsageWindow};
 use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
@@ -154,9 +154,9 @@ fn copied_files() -> Vec<PathBuf> {
 fn media(
     hub: State<Arc<Hub>>,
     conversation_id: String,
-    latest: bool,
+    which: Which,
 ) -> Result<HashMap<String, Vec<Media>>, String> {
-    hub.media(&conversation_id, latest)
+    hub.media(&conversation_id, which)
 }
 
 /// Where the page can load one file, if it is something to look at or listen to.
@@ -168,6 +168,11 @@ fn media_file(hub: State<Arc<Hub>>, path: PathBuf) -> Option<String> {
 #[tauri::command(async)]
 fn pin_conversation(hub: State<Arc<Hub>>, id: String, pinned: bool) -> Result<(), String> {
     hub.pin(&id, pinned)
+}
+
+#[tauri::command(async)]
+fn set_chat_icon(hub: State<Arc<Hub>>, id: String, icon: Option<String>, tint: Option<u8>) -> Result<(), String> {
+    hub.set_icon(&id, icon, tint)
 }
 
 /// For previewing a page Claude wrote; the size limit keeps a wrong path from filling memory.
@@ -391,6 +396,7 @@ fn main() {
             media,
             media_file,
             pin_conversation,
+            set_chat_icon,
             read_text_file,
             set_preview,
             styles,

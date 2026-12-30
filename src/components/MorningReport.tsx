@@ -1,6 +1,6 @@
 import { Check, CircleAlert, Ellipsis } from "lucide-react";
 import { type CSSProperties, memo } from "react";
-import { tintFor } from "../lib/crew";
+import { tintOf } from "../lib/crew";
 import { chatCount, chatsInWords, clock, closeNight, mainWindow, nightOf, openReport, span, STATES, useNight } from "../lib/overnight";
 import { openChat, useApp } from "../lib/store";
 import type { MorningReport as Report, MorningReportChat } from "../lib/types";
@@ -94,10 +94,11 @@ function Stats({ report }: { report: Report }) {
 /** `main` gives it the one bright button on the screen. */
 function NeedCard({ chat, order, main }: { chat: MorningReportChat; order: number; main: boolean }) {
   const { chatId, title, state } = chat;
+  const tint = useApp((s) => tintOf(s, chatId));
   return (
     <section className="night-card !px-4" style={at(order)}>
       <div className="flex items-center gap-3.5">
-        <Mascot form={state === "waiting" ? "padlock" : "bell"} size={60} tint={tintFor(chatId)} />
+        <Mascot form={state === "waiting" ? "padlock" : "bell"} size={60} tint={tint} />
         <div className="selectable min-w-0 flex-1 leading-snug">
           {needsOf(chat).map((text, i) => <p key={i} className="text-[1.0625rem] font-bold not-first:mt-1.5">{text}</p>)}
           <p className="mt-0.5 text-[0.92rem] text-muted">{title}</p>
@@ -110,12 +111,13 @@ function NeedCard({ chat, order, main }: { chat: MorningReportChat; order: numbe
 
 function ChatCard({ chat, order }: { chat: MorningReportChat; order: number }) {
   const { chatId, title, state, summary, filesChanged } = chat;
+  const tint = useApp((s) => tintOf(s, chatId));
   const gone = useApp((s) => !s.chats.some((c) => c.id === chatId));
   const details = [STATES[state].text, filesChanged && `${filesChanged} file${filesChanged === 1 ? "" : "s"} changed`];
   return (
     <section className="night-card !px-4" style={at(order)}>
       <div className="flex items-center gap-3.5">
-        <Mascot form={summary ? STATES[state].form : "pencil"} size={60} tint={tintFor(chatId)} still={!!summary} />
+        <Mascot form={summary ? STATES[state].form : "pencil"} size={60} tint={tint} still={!!summary} />
         <div className="min-w-0 flex-1">
           <h2 className="text-[1.0625rem] leading-snug font-bold">{title}</h2>
           <p role={summary ? undefined : "status"} className="selectable text-[0.92rem] leading-snug text-muted">

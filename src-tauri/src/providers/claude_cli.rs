@@ -49,6 +49,10 @@ const CONNECTORS_DELAY: Duration = Duration::from_secs(1);
 const BYPASS: &str = "bypassPermissions";
 /// How long a message sent in between may take to be read once Claude has nothing else to do.
 const HEARD_LIMIT: Duration = Duration::from_secs(10);
+/// Goes along with such a message, because Claude takes a step that was cut off for one that was refused.
+const CUT_IN: &str = "<system-reminder>\nThe user sent this while you were working, which cut off the step you were on. That was \
+    not a refusal. Take in what they say, then carry on with what you were doing, and run that step again if you still \
+    need it, unless they ask for something else instead.\n</system-reminder>";
 const MAX_OUTPUT: usize = 20_000;
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Models an older Claude Code runs by their full name, but does not list because they came later.
@@ -1009,8 +1013,10 @@ impl Sessions {
         };
         let instructions = Some(session.launch.instructions.clone());
         let note = instructions.as_deref().filter(|_| session.told != instructions).map(pace::note);
-        let setup = request.setup.as_ref().filter(|_| resume.is_none());
-        let brief = setup.and_then(|setup| setup.brief(&request.prompt));
+        let brief = match resume {
+            Some(_) => request.news.clone(),
+            None => request.setup.as_ref().and_then(|setup| setup.brief(&request.prompt)),
+        };
         session.told = instructions;
         session.note_down(Some(&control.turn), fresh, true);
         session
@@ -1065,11 +1071,13 @@ async fn drive(
                     continue;
                 }
                 Some(Note { id, text, images }) = control.notes.recv() => {
-                    let content = message_content([None, None], text, &images);
+                    let content = message_content([id.as_ref().map(|_| CUT_IN.into()), None], text, &images);
                     let said = json!({ "role": "user", "content": content });
                     let mut message = json!({ "type": "user", "message": said, "parent_tool_use_id": null });
                     if let Some(id) = id {
                         message["uuid"] = json!(id);
+                        // Claude drops the step it is on, or the sentence, and reads this at once.
+                        message["priority"] = json!("now");
                         unheard.insert(id);
                     }
                     session.send(message).await?;
@@ -1144,7 +1152,8 @@ async fn drive(
         }
         if message["type"] == "user" && let Some(id) = message["uuid"].as_str().filter(|id| unheard.remove(*id)) {
             let said = message["message"]["content"].as_array().into_iter().flatten();
-            let text = said.filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let own = said.filter_map(|block| block["text"].as_str()).filter(|text| *text != CUT_IN);
+            let text = own.collect::<Vec<_>>().join("\n\n");
             events(ProviderEvent::Heard { id: id.into(), text });
         }
         let answer = &message["response"];

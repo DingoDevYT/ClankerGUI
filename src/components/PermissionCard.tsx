@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { folderName, projectFolder } from "../lib/conversation";
-import { currentParts, findHelpers, tintFor } from "../lib/crew";
+import { chatTint, currentParts, findHelpers } from "../lib/crew";
 import { answerPermission , useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import type { Conversation, Decision, PermissionRequest } from "../lib/types";
@@ -41,13 +41,13 @@ export function PermissionCard({ chat, request }: Props) {
   // A plan request is empty itself; the plan is in the tool call it belongs to.
   const parts = currentParts(chat.messages, useApp((s) => s.runs[chat.id]));
   const call = parts.find((p) => p.type === "tool" && p.id === request.toolId);
-  const helper = call?.parentId && findHelpers(parts, chat.id).find((h) => h.id === call.parentId);
+  const helper = call?.parentId && findHelpers(parts, chatTint(chat)).find((h) => h.id === call.parentId);
   const plan = planning && (text(call?.type === "tool" ? call.input?.plan : "") || text(request.input.plan));
   const title = planning ? "Go ahead with this plan?" : (QUESTIONS[request.tool] ?? "Use this tool?");
   return (
     <div role="alertdialog" aria-label={title} className="mt-9 mb-2.5 animate-[appear_180ms_ease-out] rounded-[1.75rem] bg-surface px-4 pb-3 shadow-float">
       <div className="flex justify-center">
-        <Mascot form="padlock" size={80} tint={helper ? helper.tint : tintFor(chat.id)} className="-mt-11" />
+        <Mascot form="padlock" size={80} tint={helper ? helper.tint : chatTint(chat)} className="-mt-11" />
       </div>
       <h2 className="mt-1.5 text-center text-xl font-bold tracking-[-0.015em]">{title}</h2>
       {helper && <p className="text-center font-semibold">Asked by the helper “{helper.name}”</p>}

@@ -164,8 +164,8 @@ type Place = (PathBuf, usize);
 
 /// What a reply shows: files its text names, files its tools made while it was written, and
 /// pictures its tools handed back. `until` is when the reply was over: a file that changed after
-/// that belongs to a later one.
-fn in_reply(message: &Value, until: i64, files: &mut Lookup, shelf: &Shelf) -> Vec<Media> {
+/// that belongs to a later one. `all` leaves nothing out, however many there are.
+fn in_reply(message: &Value, until: i64, all: bool, files: &mut Lookup, shelf: &Shelf) -> Vec<Media> {
     let Some(parts) = message["parts"].as_array() else { return vec![] };
     let started = message["startedAt"].as_i64();
     // A helper's steps count as part of the step that sent it off.
@@ -204,17 +204,29 @@ fn in_reply(message: &Value, until: i64, files: &mut Lookup, shelf: &Shelf) -> V
     }
     made.retain(|(path, _)| named.iter().all(|(other, _)| other != path));
     let last = |list: Vec<Place>, most: usize| list.into_iter().rev().take(most).rev().collect::<Vec<_>>();
-    let mut shown = last(made, MAX_MADE);
-    shown.extend(last(named, MAX_NAMED));
-    let media = |(path, part): Place| {
-        Some(Media { kind: kind(&path)?.0, id: shelf.put(&path)?, path: path.to_string_lossy().into_owned(), part })
-    };
-    shown.into_iter().filter_map(media).collect()
+    let (most_made, most_named) = if all { (usize::MAX, usize::MAX) } else { (MAX_MADE, MAX_NAMED) };
+    let mut shown = last(made, most_made);
+    shown.extend(last(named, most_named));
+    shown.into_iter().filter_map(|(path, part)| on_shelf(&path, part, shelf)).collect()
+}
+
+fn on_shelf(path: &Path, part: usize, shelf: &Shelf) -> Option<Media> {
+    Some(Media { kind: kind(path)?.0, id: shelf.put(path)?, path: path.to_string_lossy().into_owned(), part })
+}
+
+/// What was sent along with these messages, by message.
+pub fn attached(messages: &[Value], shelf: &Shelf) -> HashMap<String, Vec<Media>> {
+    let media = messages.iter().map(|message| {
+        let paths = message["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        let found = paths.filter_map(|path| on_shelf(Path::new(path), 0, shelf)).collect();
+        (message["id"].as_str().unwrap_or_default().to_string(), found)
+    });
+    media.filter(|(_, media): &(_, Vec<_>)| !media.is_empty()).collect()
 }
 
 /// What each of these replies shows, by message. They come in the order they were written, up to
 /// the latest one.
-pub fn in_replies(replies: &[Value], files: &mut Lookup, shelf: &Shelf) -> HashMap<String, Vec<Media>> {
+pub fn in_replies(replies: &[Value], all: bool, files: &mut Lookup, shelf: &Shelf) -> HashMap<String, Vec<Media>> {
     let until = |at: usize| {
         // A message sent in between starts the next reply while this one's steps still run. Such a
         // reply has no time of its own, nor have those from the Claude app.
@@ -222,7 +234,7 @@ pub fn in_replies(replies: &[Value], files: &mut Lookup, shelf: &Shelf) -> HashM
         replies.get(next).and_then(|reply| reply["startedAt"].as_i64()).unwrap_or(i64::MAX)
     };
     let id = |reply: &Value| reply["id"].as_str().unwrap_or_default().to_string();
-    let media = replies.iter().enumerate().map(|(at, reply)| (id(reply), in_reply(reply, until(at), files, shelf)));
+    let media = replies.iter().enumerate().map(|(at, reply)| (id(reply), in_reply(reply, until(at), all, files, shelf)));
     media.filter(|(_, media)| !media.is_empty()).collect()
 }
 
@@ -349,7 +361,7 @@ mod tests {
         let shelf = Shelf::default();
         let shown = |reply: &Value| -> Vec<_> {
             let name = |m: Media| (Path::new(&m.path).file_name().unwrap().to_string_lossy().into_owned(), m.kind, m.part);
-            in_reply(reply, i64::MAX, &mut Lookup::new(folder.clone()), &shelf).into_iter().map(name).collect()
+            in_reply(reply, i64::MAX, false, &mut Lookup::new(folder.clone()), &shelf).into_iter().map(name).collect()
         };
         let own = |name: &str, kind, part| (String::from(name), kind, part);
         let all = [own("new.png", "image", 1), own("helper.webm", "video", 1), own("tool.png", "image", 3), own("named.png", "image", 4)];
@@ -370,7 +382,7 @@ mod tests {
             json!({ "id": id, "startedAt": now - ago, "parts": [step], "summary": { "durationMs": took } })
         };
         let shown = |replies: &[Value]| {
-            let found = in_replies(replies, &mut Lookup::new(folder.clone()), &Shelf::default());
+            let found = in_replies(replies, false, &mut Lookup::new(folder.clone()), &Shelf::default());
             let mut ids: Vec<String> = found.into_keys().collect();
             ids.sort();
             ids.concat()
@@ -378,6 +390,23 @@ mod tests {
         assert_eq!(shown(&[reply("1", 90_000, json!(5)), reply("2", 60_000, json!(5)), reply("3", 30_000, json!(5))]), "3");
         // One that a message was sent into went on while the next was being written.
         assert_eq!(shown(&[reply("1", 90_000, json!(5)), reply("2", 60_000, Value::Null), reply("3", 30_000, json!(5))]), "23");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn looking_for_everything_leaves_nothing_out() {
+        let folder = folder();
+        let names: Vec<String> = (0..MAX_MADE + 3).map(|n| format!("{n}.png")).collect();
+        names.iter().for_each(|name| fs::write(folder.join(name), "x").unwrap());
+        let step = json!({ "type": "tool", "id": "t", "parentId": null, "input": {}, "output": names.join("\n") });
+        let reply = json!({ "id": "r", "startedAt": now_ms() - 1_000, "parts": [step] });
+        let shelf = Shelf::default();
+        let count = |all| in_replies(std::slice::from_ref(&reply), all, &mut Lookup::new(folder.clone()), &shelf)["r"].len();
+        assert_eq!((count(false), count(true)), (MAX_MADE, MAX_MADE + 3));
+        let sent = json!({ "id": "u", "attachments": [folder.join("0.png"), folder.join("gone.png"), folder] });
+        let plain = json!({ "id": "p", "parts": [] });
+        let found = attached(&[sent, plain], &shelf);
+        assert_eq!((found.len(), found["u"].len()), (1, 1));
         fs::remove_dir_all(folder).unwrap();
     }
 

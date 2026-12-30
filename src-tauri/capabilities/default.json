@@ -13,6 +13,7 @@
     "core:window:allow-internal-toggle-maximize",
     "opener:default",
     "core:window:allow-request-user-attention",
+    "core:webview:allow-set-webview-zoom",
     "dialog:allow-open",
     "notification:default"
   ]

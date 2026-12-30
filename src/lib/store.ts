@@ -24,6 +24,7 @@ import type {
   ServerEvent,
   Settings,
   Snapshot,
+  UsageWindow,
 } from "./types.ts";
 
 export type { Draft };
@@ -64,6 +65,8 @@ interface AppState {
   media: Record<string, Record<string, Media[]>>;
   raw: Record<string, RawLine[]>;
   overnight: OvernightState | null;
+  /** How much of the plan is used, as last heard. */
+  usage: UsageWindow[];
   /** Chats that are in the Claude app right now, with their claude.ai address. */
   remoteLinks: Record<string, string>;
   /** Newest first. */
@@ -73,6 +76,10 @@ interface AppState {
   artifactId: string | null;
   helperId: string | null;
   settingsOpen: boolean;
+  /** The chat whose settings are open. */
+  sessionSettings: string | null;
+  /** Where the open chat should scroll to: a message, and a file in it. */
+  goTo: { message: string; path: string } | null;
   /** The newer version waiting in the repo, if there is one. */
   update: { version: string | null; installing: boolean };
   /** A problem with the app itself, shown until dismissed. */
@@ -106,6 +113,8 @@ export const useApp = create<AppState>()(() => ({
     },
     totalCpu: 80,
     loadouts: [],
+    usageLook: null,
+    usageWindow: null,
     style: "clanker",
     projectStyles: {},
     styleGrants: {},
@@ -128,6 +137,7 @@ export const useApp = create<AppState>()(() => ({
   media: {},
   raw: {},
   overnight: null,
+  usage: [],
   remoteLinks: {},
   reports: [],
   sidebar: true,
@@ -135,6 +145,8 @@ export const useApp = create<AppState>()(() => ({
   artifactId: null,
   helperId: null,
   settingsOpen: false,
+  sessionSettings: null,
+  goTo: null,
   update: { version: null, installing: false },
   problem: null,
 }));
@@ -177,7 +189,7 @@ export async function start() {
   }
 }
 
-function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, remoteLinks, totalMemory }: Snapshot) {
+function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, totalMemory }: Snapshot) {
   const old = get();
   client = id;
   applyTheme(settings.theme);
@@ -191,6 +203,7 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
     runs,
     queues,
     overnight,
+    usage,
     remoteLinks,
     totalMemory,
     activeId,
@@ -250,6 +263,9 @@ export function changeSettings(patch: Partial<Settings>) {
   return api.saveSettings(settings).catch(report);
 }
 
+/** Asks Claude how much of the plan is used. The answer also comes as an event, as it does while chats run. */
+export const readUsage = () => api.usage().then((usage) => set({ usage }), () => {});
+
 export async function lookForUpdate() {
   const version = await api.updateCheck();
   set((s) => ({ update: { ...s.update, version } }));
@@ -286,6 +302,19 @@ export function startSetUp(options: ChatOptions, draft: Draft) {
 export function startFresh(options?: ChatOptions) {
   set((s) => ({ screen: "fresh", fresh: options ?? s.fresh }));
   loadCatalog();
+}
+
+/** Chats that were not opened yet are read first, so their settings can show what is in them. */
+export function openSessionSettings(id: string) {
+  set({ sessionSettings: id });
+  if (!get().open[id]) fetchQuietly(id);
+}
+
+/** Leaves the settings for the place in the chat where a file is shown. */
+export async function showInChat(id: string, message: string, path: string) {
+  set({ sessionSettings: null });
+  if (get().activeId !== id) await openChat(id);
+  set({ goTo: { message, path } });
 }
 
 export async function openChat(id: string) {
@@ -325,7 +354,7 @@ function fetchChat(id: string) {
 
 /** Finds the pictures, video and sound in a chat. Messages that show the same as before keep their list. */
 async function loadMedia(id: string, latest = false) {
-  const news = await api.media(id, latest).catch(() => null);
+  const news = await api.media(id, latest ? "latest" : "shown").catch(() => null);
   if (!news) return;
   set((s) => {
     const old = s.media[id] ?? {};
@@ -370,6 +399,8 @@ export const renameChat = (id: string, title: string) =>
 
 export const pinChat = (id: string, pinned: boolean) => changeMeta(id, { pinned }, () => api.pinConversation(id, pinned));
 
+export const setChatIcon = (id: string, look: Pick<ConversationMeta, "icon" | "tint">) => changeMeta(id, look, () => api.setChatIcon(id, look.icon, look.tint));
+
 export const deleteChat = (id: string) => api.deleteConversation(id).catch(report);
 
 function forgetChat(id: string) {
@@ -383,14 +414,23 @@ function forgetChat(id: string) {
     drafts: omit(s.drafts, id),
     unread: omit(s.unread, id),
     media: omit(s.media, id),
+    sessionSettings: s.sessionSettings === id ? null : s.sessionSettings,
   }));
 }
 
+/** Changes one chat and nothing else. */
+export function changeOptions(id: string, patch: Partial<ChatOptions>) {
+  const chat = get().open[id] ?? get().chats.find((c) => c.id === id);
+  if (!chat) return;
+  const options = pickOptions({ ...chat, ...patch });
+  changeMeta(id, patch, () => api.setChatOptions(id, options));
+}
+
+/** Changes the open chat, or the one being started, and what the next one starts with. */
 export function setOptions(patch: Partial<ChatOptions>) {
   const chat = activeChat(get());
   if (chat) {
-    const options = pickOptions({ ...chat, ...patch });
-    changeMeta(chat.id, patch, () => api.setChatOptions(chat.id, options));
+    changeOptions(chat.id, patch);
   } else {
     set((s) => ({ fresh: { ...s.fresh, ...patch } }));
   }
@@ -443,7 +483,7 @@ export function submitDraft() {
   const options = pickOptions(chatOptions(state));
   if (!state.runs[id]) {
     const title = draft.text.split("\n")[0] || "New chat";
-    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, messages: [], seq: 0 };
+    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, messages: [], seq: 0 };
     // Named after the chat, so `advance` can swap this stand-in for the real message.
     const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
     set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
@@ -513,6 +553,8 @@ function receive(event: ServerEvent) {
       return set((s) => ({ remoteLinks: event.url ? { ...s.remoteLinks, [event.id]: event.url } : omit(s.remoteLinks, event.id) }));
     case "overnight":
       return set({ overnight: event.state });
+    case "usage":
+      return set({ usage: event.usage });
     case "report":
       return set((s) => ({
         reports: [event.report, ...s.reports.filter((r) => r.id !== event.report.id)].sort((a, b) => b.startedAt - a.startedAt),
