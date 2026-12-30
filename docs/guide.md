@@ -1,0 +1,74 @@
+# Using ClankerGUI
+
+What there is and where to find it. To get started, see the [README](../README.md).
+
+## Chats
+
+- **New chat** (Ctrl+N) opens a setup screen: the kind of job, the goal, skills and tools, what Claude may do, and how hard it may push the PC. Everything there is optional. **Skip** goes straight to an empty chat. Save choices you use often as a loadout.
+- Chats from the Claude app and the terminal are there already. When you carry one on, it becomes a copy, and the original stays as it was.
+- The list is grouped by project folder. Right-click a project's name to give it a style of its own. A chat's **⋯** menu pins, renames, deletes, and opens its settings.
+- **Session settings**: the chat's name, colour and icon, everything chosen on the setup screen, and all the pictures, video and sound in it, with a search.
+
+## Messages
+
+- Paste or drop anything into the window: pictures, files, folders, long text.
+- Type **/** for commands and skills.
+- While Claude works, another message waits in the queue. **Send now** has Claude drop the step it is on and read it at once. **X** puts it back in the message box, so you can change it.
+- When Claude wants to do something that needs a yes, the question shows above the message box. **Permissions** under the box decides how much each chat asks.
+- Click a picture to see all of them, with the arrow keys to go through them and a button that finds the file in its folder.
+- The side panel (Ctrl+J) shows pages Claude made, what changed in your files, its helpers, and its jobs.
+
+## What goes on by itself
+
+- Chats keep working when you close or update ClankerGUI. Open it again and you are back in the middle of them.
+- **Jobs** in the side panel lists the commands Claude left running, each with a stop button, and the times it planned for itself.
+- **Overnight mode** (the moon) lets chats work through the night, stops at a time or a usage limit, and has a report ready in the morning.
+
+## Cloud sessions
+
+Sessions that run in Claude's cloud, such as those from claude.ai/code, are in the sidebar under **Cloud**. Open one to read it, write to it and follow it as it works. Renaming, pinning and archiving happen in the cloud too.
+
+- With more than one account, each account's sessions are listed. You do not have to change accounts to use them, and they use the plan of the account they belong to.
+- When Claude asks for permission over there, it can only be answered on claude.ai. The chat then says **Needs you**, with a button that opens the page.
+- **Stop** only ends the following here. Claude goes on in the cloud.
+- Files cannot be sent to them from here, and new ones start on claude.ai/code.
+
+## Accounts
+
+At the bottom left is the account in use, with its picture. Click it to change to another one, or to add one.
+
+- Each account signs in once, through Claude Code itself. After that, changing takes one click.
+- **Settings → Accounts** has the name and picture of each. Click the picture to choose one.
+- Chats move to the account in use with their next message. Nothing stops when you change: a reply that is being written, and whatever runs in the background, finishes on the account it started with.
+- In a chat's session settings you can keep it on one account.
+
+## Usage
+
+The ring beside the account shows how much of the plan is used: the five hours or the week, whichever is fuller. **Settings → General** changes it to a bar or a number, or hides it. Under a reply stands about how much of the plan it took, once ClankerGUI has measured what your plan holds.
+
+## Looks
+
+- **Settings → Styles** has nine ready-made ones. **Tweak this one** or **Start from scratch** lets you tell Claude what you want, and shows it as it happens. See [styles.md](styles.md).
+- Ctrl and **+**, **−** or **0** makes everything larger, smaller or normal again.
+- Ctrl+Alt+0 always brings the original style back, whatever a style did.
+- Dark, light or as Windows has it: **Settings → General**.
+
+## Power
+
+**Settings → Power** sets how much of the processor and memory each pace may use. Windows holds Claude and everything it starts to that. **House rules** there are your own instructions for every chat.
+
+## Your phone
+
+The Android app shows the same chats and does nearly everything the PC does, and tells you when a chat needs you. The README says how to pair it. At home it uses your Wi-Fi; away from home it needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
+
+## Keys
+
+| Keys | What they do |
+| --- | --- |
+| Ctrl+N | New chat |
+| Ctrl+B | Show or hide the sidebar |
+| Ctrl+J | Show or hide the side panel |
+| Ctrl+, | Settings |
+| Enter, Shift+Enter | Send, new line |
+| Ctrl and +, − or 0 | Size of everything |
+| Ctrl+Alt+0 | Back to the original style |

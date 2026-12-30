@@ -30,7 +30,8 @@ This is an early version. The phone app has not been tried on many phones yet.
 - Settings for each session: its name, icon and colour, everything you chose when you set it up, and a search through all its pictures, video and sound.
 - Pictures, video and sound that Claude makes show up right in the chat. Open one to look through all of them with the arrow keys, or to find the file in its folder. Paste or drop anything in: pictures, files, folders, long text.
 - What Claude leaves running in the background, and the times it plans for itself, in a list for each chat, with a button to stop each job.
-- More than one Claude account: change between them with one click, or keep a chat on one of them. Each signs in through Claude Code itself, and they share your chats, skills and settings.
+- More than one Claude account, each with its own name and picture: change between them with one click, or keep a chat on one of them. Nothing that is running stops when you do. Each signs in through Claude Code itself, and they share your chats, skills and settings.
+- The cloud sessions of every account, right in the sidebar: read them, write to them and follow them as they work, without changing accounts. Name, pin and archive them too.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
@@ -70,46 +71,13 @@ It tests, builds and signs that version and puts it in the repo's releases, wher
 
 In a fork, make your own key with `npx tauri signer generate -w src-tauri/updater.key`, put its public half in `src-tauri/tauri.conf.json`, and change the repo's name there and in `scripts/release.mjs`.
 
-## How it fits together
+## Change it
 
-`src-tauri/src/hub.rs` owns every chat: it runs turns, queues messages, saves, and tells every screen what happened. The desktop window and paired phones are equal clients of it. [docs/remote.md](docs/remote.md) lists the commands, the events and the rules phones are held to.
-
-| Path | What it holds |
+| Page | What it is for |
 | --- | --- |
-| `src-tauri/src/hub.rs` | Chats, running turns, queues, connected screens |
-| `src-tauri/src/providers/mod.rs` | The `Provider` trait, the events every provider sends, and the registry |
-| `src-tauri/src/providers/claude_cli.rs` | Runs `claude`, keeps its process warm, translates its output, Claude's own Remote Control |
-| `src-tauri/src/providers/claude_past.rs` | Finds the chats you already have with Claude Code, and reads their transcripts |
-| `src-tauri/src/providers/claude_extensions.rs` | Gives chats the tool servers you added to the Claude app |
-| `src-tauri/src/remote.rs` | The server for phones: pairing, sign-in, what a phone may do |
-| `src-tauri/src/accounts.rs` | More than one account: which sign-in Claude Code uses for a chat |
-| `src-tauri/src/allowance.rs` | What a reply takes of the plan |
-| `src-tauri/src/keeper.rs` | The small process that keeps a chat's Claude running without the app, and how the app finds it again |
-| `src-tauri/src/pace.rs`, `job.rs` | Pace: what Claude is told, and the processor and memory limits Windows enforces |
-| `src-tauri/prompts/` | The words Claude gets on top of its own instructions, for every chat and for each pace |
-| `src-tauri/src/media.rs` | Finds the pictures, video and sound in a chat, and serves them to the page |
-| `src/lib/paste.ts`, `src-tauri/src/clipboard.rs` | Pasting anything, anywhere |
-| `src-tauri/src/setup.rs` | What the setup screen decides: the brief Claude gets, and the permissions it is held to |
-| `src-tauri/src/overnight.rs`, `report.rs` | Overnight mode and the morning report |
-| `src-tauri/src/styles.rs`, `src/styles/` | Styles: the ready-made ones, the file format, and the brief for making your own |
-| `src-tauri/src/store.rs` | Chats and settings in SQLite, in `%APPDATA%\com.clankergui.desktop` |
-| `src/lib/store.ts` | App state and everything the interface can do |
-| `src/lib/transport.ts` | How the interface reaches the hub, on the PC and on a phone |
-| `src/lib/tools.ts` | How each tool is named, its icon, and which form Clank takes |
-| `src/mascot/forms.ts` | Clank's forms, as plain coordinates |
-| `src/styles.css` | Colours for both themes, and text styles |
-| `src/styles/spec.ts` | Everything a style can say. The checks, the picker and the brief for Claude (`guide.md`) are made from it |
-| `src/styles/presets` | The built-in styles, in the same files as anyone's own |
-| `src/styles/sheet.ts`, `safe.css` | What keeps a style away from permission requests, Settings and the way back |
-| `src-tauri/installer.nsh` | Makes the installer one click |
-| `scripts/release.mjs` | Publishes a new version |
-| `src-tauri/src/styles.rs` | Style folders, their history, and the add-on pages |
-| `android/` | The phone app: pairing, alerts with "Allow once", and the interface itself |
-
-## Adding a provider
-
-Implement `Provider` in a new file under `src-tauri/src/providers`, then swap it in for the matching `PlannedProvider` in `ProviderRegistry::new`. Providers without sessions of their own can use `TurnRequest::history`.
-
-## Adding a form for Clank
-
-Add an entry to `forms` with a visor and up to nine plates. Anything can then use it with `<Mascot form="name" />`.
+| [docs/guide.md](docs/guide.md) | Everything the app can do, and where to find it |
+| [docs/styles.md](docs/styles.md) | Making a style: colours, layout, fonts and add-ons, without touching the app itself |
+| [docs/customize.md](docs/customize.md) | Recipes for changing the app: a colour, a form for Clank, a setting, a tab, a command, another provider |
+| [docs/architecture.md](docs/architecture.md) | How the parts work together, and what each file holds |
+| [docs/remote.md](docs/remote.md) | The commands and events, and the link to the phone |
+| [AGENTS.md](AGENTS.md) | The rules and checks. AI agents such as Claude Code read it by themselves, so you can open this folder in ClankerGUI and ask for the change you want |

@@ -2,7 +2,7 @@ import { Ellipsis, FileDown, FileUp, Folder, FolderOpen, Palette, Plus, Trash2 }
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { fileName, recentFolders } from "../lib/conversation";
-import { showFolder } from "../lib/platform";
+import { openLink, showFolder } from "../lib/platform";
 import { useApp } from "../lib/store";
 import { styles } from "../styles/api";
 import { fromFolder, pack, unpack } from "../styles/pack";
@@ -20,6 +20,7 @@ interface Entry {
 }
 
 const READY: Entry[] = ORDER.filter((id) => builtIns[id]).map((id) => ({ id, own: false, name: builtInLook(id)!.manifest.name, manifest: builtInLook(id)!.manifest }));
+const GUIDE = "https://github.com/DingoDevYT/ClankerGUI/blob/main/docs/styles.md";
 const fail = (error: unknown) => useApp.setState({ problem: error instanceof Error ? error.message : String(error) });
 
 /** Every style there is: the owner's own first. */
@@ -165,7 +166,7 @@ export function StylePicker() {
   return (
     <>
       <div>
-        <p className="text-muted">Pick how ClankerGUI looks, or make your own and tell Claude what you want.{!remote && " Ctrl+Alt+0 always brings the ClankerGUI style back."}</p>
+        <p className="text-muted">Pick how ClankerGUI looks, or make your own and tell Claude what you want.{!remote && " Ctrl+Alt+0 always brings the ClankerGUI style back."} <button type="button" onClick={() => openLink(GUIDE)} className="font-semibold text-accent-text hover:underline">Everything a style can do</button></p>
         <div className="mt-3 flex gap-2">
           <Button kind="solid" className="flex h-10 flex-1 items-center justify-center gap-2 rounded-xl" onClick={() => copyStyle(DEFAULT, "My style").then(openStudio, fail)}>
             <Icon of={Plus} />

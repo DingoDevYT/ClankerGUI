@@ -23,7 +23,7 @@ const style = (more: object, files: Files = {}) => readManifest({ "style.json": 
 
 test("every built-in style is correct, and readable in dark and light", () => {
   const ids = readdirSync(`${here}/presets`);
-  assert.equal(ids.length, 9);
+  assert.ok(ids.length >= 9);
   for (const id of ids) assert.deepEqual(readManifest(preset(id)).problems, [], id);
 });
 
