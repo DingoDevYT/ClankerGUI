@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import type { FormName } from "../mascot/forms.ts";
-import type { MorningReport, OvernightChatState, OvernightPlan, OvernightState, UsageWindow } from "./types.ts";
+import type { MorningReport, OvernightChatState, OvernightPlan, OvernightState, TurnSummary, UsageWindow } from "./types.ts";
 
 interface NightView {
   open: boolean;
@@ -71,6 +71,13 @@ export const chatCount = (n: number) => `${n} chat${n === 1 ? "" : "s"}`;
 export const chatsInWords = (n: number) => chatCount(n).replace(/^\d+/, NUMBERS[n] ?? n);
 
 export const windowName = (id: UsageWindow["id"]) => (id === "seven_day" ? "weekly" : "5-hour");
+
+/** "about 0.32% of your week", with as many digits as say something. */
+export function shareText({ percent, window }: NonNullable<TurnSummary["share"]>) {
+  const digits = percent >= 10 ? 0 : percent >= 1 ? 1 : 2;
+  const amount = percent < 0.01 ? "under 0.01" : `about ${percent.toFixed(digits)}`;
+  return `${amount}% of your ${window === "seven_day" ? "week" : "five hours"}`;
+}
 
 /** The weekly limit if the plan has one. */
 export const mainWindow = (usage: UsageWindow[]) => usage.find((w) => w.id === "seven_day") ?? usage[0];

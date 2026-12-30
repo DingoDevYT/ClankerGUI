@@ -27,7 +27,7 @@ use crate::{
     overnight::UsageWindow,
     pace,
     providers::{
-        Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
+        Background, Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
         ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
         claude_past::{self, Past},
     },
@@ -145,6 +145,7 @@ pub struct Snapshot {
     overnight: Option<Value>,
     usage: Vec<UsageWindow>,
     remote_links: HashMap<String, String>,
+    background: HashMap<String, Background>,
     /// How much memory the PC has, in bytes.
     total_memory: u64,
 }
@@ -165,6 +166,7 @@ pub enum ServerEvent {
     Usage { usage: Vec<UsageWindow> },
     Report { report: Value },
     RemoteLink { id: String, url: Option<String> },
+    Background { id: String, background: Background },
 }
 
 /// Who is asking. Phones are held to the limits in docs/remote.md.
@@ -231,6 +233,7 @@ impl Link {
                     | ServerEvent::Settings { .. }
                     | ServerEvent::Overnight { .. }
                     | ServerEvent::Usage { .. }
+                    | ServerEvent::Background { .. }
                     | ServerEvent::Report { .. }
                     | ServerEvent::RemoteLink { .. }
                         if *alerts =>
@@ -298,6 +301,8 @@ struct State {
     usage: Vec<UsageWindow>,
     /// Where the Claude app can control a chat, for chats that allow it.
     remote_links: HashMap<String, String>,
+    /// Jobs and schedules, for chats that have any.
+    background: HashMap<String, Background>,
     /// Counts `TurnEvents` batches.
     seq: u64,
 }
@@ -326,6 +331,17 @@ impl State {
             None => self.remote_links.remove(id),
         };
         self.emit(ServerEvent::RemoteLink { id: id.into(), url });
+    }
+
+    fn set_background(&mut self, store: &Store, id: &str, background: Background) {
+        let old = match background.is_empty() {
+            true => self.background.remove(id),
+            false => self.background.insert(id.into(), background.clone()),
+        };
+        if old.unwrap_or_default().schedules != background.schedules {
+            let _ = store.save_schedules(id, &background.schedules);
+        }
+        self.emit(ServerEvent::Background { id: id.into(), background });
     }
 
     /// The turn did not finish, so queued messages go back to whoever wrote them instead
@@ -386,13 +402,18 @@ impl Hub {
             overnight: OnceLock::new(),
         });
         for provider in hub.registry.all() {
-            let (turns, again, links) = (Arc::downgrade(&hub), Arc::downgrade(&hub), Arc::downgrade(&hub));
+            let [turns, again, links, beside] = [(); 4].map(|_| Arc::downgrade(&hub));
             provider.on_outside(Outside {
                 turn: Arc::new(move |id, text| turns.upgrade()?.outside_turn(id, text)),
                 resume: Arc::new(move |id, turn| again.upgrade()?.resume_turn(id, turn)),
                 link: Arc::new(move |id, url| {
                     if let Some(hub) = links.upgrade() {
                         hub.state.lock().unwrap().set_remote_link(id, url);
+                    }
+                }),
+                background: Arc::new(move |id, background| {
+                    if let Some(hub) = beside.upgrade() {
+                        hub.state.lock().unwrap().set_background(&hub.store, id, background);
                     }
                 }),
             });
@@ -403,6 +424,11 @@ impl Hub {
     /// Goes on with whatever kept running while the app was closed. Call once, before anyone
     /// connects. After an update, replies that were cut off by it are carried on as well.
     pub async fn pick_up(self: &Arc<Self>, version: &str) {
+        for (id, mut schedules) in self.store.schedules().unwrap_or_default() {
+            schedules.retain(|schedule| !schedule.is_over(now_ms()));
+            let asleep = Background { jobs: vec![], schedules, asleep: true };
+            self.state.lock().unwrap().set_background(&self.store, &id, asleep);
+        }
         for provider in self.registry.all() {
             provider.reattach().await;
         }
@@ -463,6 +489,7 @@ impl Hub {
             overnight: state.overnight.clone(),
             usage: state.usage.clone(),
             remote_links: state.remote_links.clone(),
+            background: state.background.clone(),
             total_memory: job::total_memory(),
         };
         for (owner, event) in mem::take(&mut state.unclaimed) {
@@ -702,6 +729,8 @@ impl Hub {
             }
             state.queues.remove(id);
             state.remote_links.remove(id);
+            state.background.remove(id);
+            self.store.save_schedules(id, &[])?;
             state.emit(ServerEvent::ChatDeleted { id: id.into() });
         }
         self.release(id).await;
@@ -773,7 +802,9 @@ impl Hub {
             text: message_text(m),
         });
         let news = news(&chat, &draft.text);
+        let schedules = state.background.get(&chat.meta.id).map(|background| background.schedules.clone()).unwrap_or_default();
         let request = TurnRequest {
+            schedules,
             prompt,
             images,
             news: news.clone(),
@@ -904,7 +935,11 @@ impl Hub {
             };
         };
         let last = match result {
-            Ok(summary) => ProviderEvent::Done { summary },
+            Ok(summary) => {
+                let allowance = self.overnight.get().map(|overnight| &overnight.allowance);
+                let share = allowance.zip(summary.cost).and_then(|(allowance, cost)| allowance.share(cost));
+                ProviderEvent::Done { summary: TurnSummary { share, ..summary } }
+            }
             Err(message) => ProviderEvent::Failed { message },
         };
         if !self.advance(&id, &turn, &mut inbox, Some(last)) {
@@ -1016,6 +1051,11 @@ impl Hub {
         }
     }
 
+    pub async fn stop_job(&self, id: &str, job: &str) -> Result<(), String> {
+        let provider = self.registry.get(&self.conversation(id)?.chat.meta.provider)?;
+        provider.stop_job(id, job).await
+    }
+
     pub fn stop(&self, id: &str) {
         if let Some(run) = self.state.lock().unwrap().runs.get(id) {
             run.cancel.cancel();
@@ -1120,6 +1160,7 @@ impl Hub {
             pace: meta.pace.clone(),
             setup: meta.setup.clone(),
             news: None,
+            schedules: vec![],
             cwd: cwd.map_or_else(|| self.workspace.clone(), PathBuf::from),
             resume,
             history: vec![],
@@ -1683,6 +1724,33 @@ pub mod tests {
         assert_eq!(say("Go on", None).await, None);
         assert_eq!(say("Go on", Some(with("", ""))).await, changed(""));
         assert_eq!(say("Go on", None).await, None);
+    }
+
+    #[tokio::test]
+    async fn everyone_hears_what_goes_on_in_the_background() {
+        use crate::providers::Schedule;
+        let hub = hub();
+        let mut events = hub.listen();
+        let schedule = Schedule {
+            id: "s".into(),
+            cron: "7 9 * * *".into(),
+            text: "Every day at 9:07 AM".into(),
+            prompt: "Check the oven".into(),
+            recurring: true,
+            next_at: Some(5),
+        };
+        let background = Background { jobs: vec![], schedules: vec![schedule], asleep: false };
+        hub.state.lock().unwrap().set_background(&hub.store, "c", background.clone());
+        until(&mut events, |e| matches!(e, ServerEvent::Background { id, background: b } if id == "c" && *b == background)).await;
+        let snapshot = json!(hub.connect_desktop(Channel::new(|_| Ok(()))).unwrap());
+        assert_eq!(snapshot["background"]["c"]["schedules"][0]["nextAt"], 5);
+        // After a restart it is still known, and waits for the chat to go on.
+        hub.state.lock().unwrap().background.clear();
+        hub.pick_up("1").await;
+        assert!(hub.state.lock().unwrap().background["c"].asleep);
+        hub.state.lock().unwrap().set_background(&hub.store, "c", Background::default());
+        assert!(hub.state.lock().unwrap().background.is_empty() && hub.store.schedules().unwrap().is_empty());
+        assert!(hub.stop_job("c", "x").await.is_err());
     }
 
     #[tokio::test]

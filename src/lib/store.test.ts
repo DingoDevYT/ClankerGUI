@@ -77,6 +77,7 @@ const snapshot = (patch: Partial<Snapshot> = {}): Snapshot => ({
   overnight: null,
   usage: [],
   remoteLinks: {},
+  background: {},
   totalMemory: 0,
   ...patch,
 });

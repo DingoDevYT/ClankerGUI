@@ -50,6 +50,10 @@ export interface TurnSummary {
   stopped: boolean;
   durationMs: number | null;
   outputTokens: number | null;
+  /** In dollars at list prices, whatever plan you have. */
+  cost?: number;
+  /** About how much of the plan that is; missing until the plan has been measured. */
+  share?: { percent: number; window: UsageWindow["id"] };
 }
 
 export type ToolInput = Record<string, unknown>;
@@ -277,8 +281,41 @@ export interface Snapshot {
   usage: UsageWindow[];
   /** Chats that can be controlled from the Claude app right now, with their claude.ai address. */
   remoteLinks: Record<string, string>;
+  /** Jobs and schedules, for chats that have any. */
+  background: Record<string, Background>;
   /** Physical memory in the PC, in bytes. */
   totalMemory: number;
+}
+
+/** A command or a sub-agent that goes on by itself. */
+export interface BackgroundJob {
+  /** Empty when it is not known, and then it cannot be stopped by itself. */
+  id: string;
+  /** Claude Code's name for the kind, such as "local_bash" or "local_agent". */
+  kind: string;
+  description: string;
+  startedAt: number;
+}
+
+/** Something Claude will do at a set time. */
+export interface Schedule {
+  id: string;
+  /** Minute, hour, day, month and weekday. */
+  cron: string;
+  /** The same in words, if there are any. */
+  text: string;
+  prompt: string;
+  recurring: boolean;
+  /** The next time as Claude last said it; see `nextRun`. */
+  nextAt: number | null;
+}
+
+/** What goes on in a chat whether or not a reply is being written. */
+export interface Background {
+  jobs: BackgroundJob[];
+  schedules: Schedule[];
+  /** Nothing runs for the chat now. Its schedules start again with its next message. */
+  asleep: boolean;
 }
 
 export type UsageLook = "ring" | "bar" | "number" | "off";
@@ -349,6 +386,7 @@ export type ServerEvent =
   | { type: "queueReturned"; id: string; client: string; draft: Draft }
   | { type: "settings"; settings: Settings }
   | { type: "remoteLink"; id: string; url: string | null }
+  | { type: "background"; id: string; background: Background }
   | { type: "overnight"; state: OvernightState | null }
   | { type: "usage"; usage: UsageWindow[] }
   | { type: "report"; report: MorningReport };

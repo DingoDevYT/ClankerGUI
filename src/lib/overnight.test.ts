@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatsInWords, clock, countStates, limitsText, nextTime, nightOf, reasonText, span, suggestLimit } from "./overnight.ts";
+import { chatsInWords, clock, countStates, limitsText, nextTime, nightOf, reasonText, shareText, span, suggestLimit } from "./overnight.ts";
 import type { MorningReport, OvernightPlan } from "./types.ts";
 
 const at = (day: number, hours: number, minutes = 0) => new Date(2026, 11, day, hours, minutes).getTime();
 const plan = (patch: Partial<OvernightPlan>) => ({ stopAt: null, usageLimit: null, ...patch }) as OvernightPlan;
 const usageLimit = { window: "seven_day", percent: 60 } as const;
+
+test("a share of the plan has as many digits as it needs", () => {
+  const text = (percent: number) => shareText({ percent, window: "seven_day" });
+  assert.deepEqual([0.004, 0.3249, 1.26, 41.6].map(text), ["under 0.01% of your week", "about 0.32% of your week", "about 1.3% of your week", "about 42% of your week"]);
+});
 
 test("a stop time is the next one on the clock", () => {
   assert.equal(nextTime("07:30", at(29, 23)), at(30, 7, 30));

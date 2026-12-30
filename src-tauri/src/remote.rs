@@ -582,6 +582,7 @@ impl Server {
             }
             "remove_queued" => Ok(json!(hub.remove_queued(&text("conversationId")?, &text("itemId")?))),
             "send_now" => Ok(json!(hub.send_now(&text("conversationId")?, &text("itemId")?))),
+            "stop_job" => Ok(json!(hub.stop_job(&text("conversationId")?, &text("jobId")?).await?)),
             "stop_message" => Ok(json!(hub.stop(&text("conversationId")?))),
             "answer_permission" => {
                 let (decision, message) = (arg(params, "decision")?, arg(params, "message")?);

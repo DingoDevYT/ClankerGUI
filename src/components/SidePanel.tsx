@@ -8,6 +8,7 @@ import type { FileChange, Message } from "../lib/types";
 import { useStyles } from "../styles/runtime";
 import { Counts, DiffLines } from "./Diff";
 import { HelpersPanel } from "./HelpersPanel";
+import { JobsPanel } from "./Jobs";
 import { Markdown } from "./Markdown";
 import { Resizer } from "./Resizer";
 import { AddonFrame } from "./StyleSlot";
@@ -18,6 +19,7 @@ const TABS: [PanelTab, string][] = [
   ["preview", "Preview"],
   ["changes", "Changes"],
   ["helpers", "Helpers"],
+  ["jobs", "Jobs"],
   ["raw", "Raw"],
 ];
 const NO_MESSAGES: Message[] = [];
@@ -211,6 +213,7 @@ export function SidePanel({ tab }: { tab: PanelTab }) {
       {tab === "preview" && <Preview messages={messages} />}
       {tab === "changes" && <Changes messages={messages} cwd={chat?.cwd ?? null} />}
       {tab === "helpers" && (chat ? <HelpersPanel key={chat.id} chat={chat} /> : <Empty>Open a chat to see its helpers.</Empty>)}
+      {tab === "jobs" && (chat ? <JobsPanel chatId={chat.id} /> : <Empty>Open a chat to see what it has running.</Empty>)}
       {tab === "raw" && <Raw chatId={chat?.id ?? null} />}
       {addon && <AddonFrame key={addon.file} look={look} addon={addon} />}
     </section>

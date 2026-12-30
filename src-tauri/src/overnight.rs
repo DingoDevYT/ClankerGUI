@@ -20,8 +20,9 @@ use tokio::{
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 
 use crate::{
+    allowance::Allowance,
     hub::{Client, Draft, Hub, ServerEvent},
-    providers::{Decision, ProviderEvent, claude_cli},
+    providers::{Decision, ProviderEvent, claude_cli, claude_past},
     report::{self, Report, ReportChat, Reports, own_parts, write_file},
     util::now_ms,
 };
@@ -883,6 +884,7 @@ pub struct Overnight {
     /// Held while Claude is being asked, so that everyone who wants to know shares one question.
     asking: tokio::sync::Mutex<()>,
     reports: Reports,
+    pub allowance: Arc<Allowance>,
     /// An empty folder, so that questions to Claude pick up no project's instructions.
     folder: PathBuf,
 }
@@ -892,7 +894,7 @@ impl Overnight {
         let folder = data.join("overnight");
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let engine = Mutex::new(Engine::load(Arc::new(hub.clone()), data.join("overnight.json"), now_ms()));
-        Ok(Arc::new(Self { hub, engine, usage: Mutex::default(), asking: Default::default(), reports: Reports::load(data.join("reports.json")), folder }))
+        Ok(Arc::new(Self { hub, engine, usage: Mutex::default(), asking: Default::default(), reports: Reports::load(data.join("reports.json")), allowance: Allowance::open(data.join("allowance.json")), folder }))
     }
 
     /// Runs for as long as the app does.
@@ -947,6 +949,7 @@ impl Overnight {
             usage.windows.sort_by(|a, b| a.id.cmp(&b.id));
             usage.windows.clone()
         };
+        self.allowance.learn(&now, claude_past::transcript_folders());
         self.hub.show_usage(now);
     }
 

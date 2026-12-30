@@ -298,7 +298,7 @@
   [data-clank="off"] {
     --clank-row: 2.75rem;
 
-    [data-part="perch"][data-idle] {
+    [data-part="perch"][data-idle]:not(:has([data-part="jobs"])) {
       height: 0.75rem;
     }
   }

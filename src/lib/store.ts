@@ -6,6 +6,7 @@ import { applyEvents, projectFolder } from "./conversation.ts";
 import { applyTheme } from "./theme.ts";
 import { type Link, transport } from "./transport.ts";
 import type {
+  Background,
   Catalog,
   ChatOptions,
   ConversationMeta,
@@ -35,7 +36,7 @@ export interface RawLine {
   line: string;
 }
 
-export type PanelTab = "preview" | "changes" | "helpers" | "raw";
+export type PanelTab = "preview" | "changes" | "helpers" | "jobs" | "raw";
 
 interface AppState {
   ready: boolean;
@@ -69,6 +70,8 @@ interface AppState {
   usage: UsageWindow[];
   /** Chats that are in the Claude app right now, with their claude.ai address. */
   remoteLinks: Record<string, string>;
+  /** Jobs and schedules, for chats that have any. */
+  background: Record<string, Background>;
   /** Newest first. */
   reports: MorningReport[];
   sidebar: boolean;
@@ -139,6 +142,7 @@ export const useApp = create<AppState>()(() => ({
   overnight: null,
   usage: [],
   remoteLinks: {},
+  background: {},
   reports: [],
   sidebar: true,
   panel: null,
@@ -189,7 +193,7 @@ export async function start() {
   }
 }
 
-function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, totalMemory }: Snapshot) {
+function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, background, totalMemory }: Snapshot) {
   const old = get();
   client = id;
   applyTheme(settings.theme);
@@ -205,6 +209,7 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
     overnight,
     usage,
     remoteLinks,
+    background,
     totalMemory,
     activeId,
     // Events may have been missed, so only the chat on screen stays, until its new copy arrives.
@@ -414,6 +419,7 @@ function forgetChat(id: string) {
     drafts: omit(s.drafts, id),
     unread: omit(s.unread, id),
     media: omit(s.media, id),
+    background: omit(s.background, id),
     sessionSettings: s.sessionSettings === id ? null : s.sessionSettings,
   }));
 }
@@ -514,6 +520,9 @@ export function sendNow(itemId: string) {
 /** Puts a chat in the Claude app, or takes it out again. */
 export const setRemoteControl = (id: string, enabled: boolean) => api.setRemoteControl(id, enabled).catch(report);
 
+/** Ends one thing that runs in the background of a chat. */
+export const stopJob = (id: string, job: string) => api.stopJob(id, job).catch(report);
+
 export function stop() {
   const { activeId } = get();
   if (activeId) api.stopMessage(activeId).catch(report);
@@ -551,6 +560,11 @@ function receive(event: ServerEvent) {
       return set({ settings: event.settings });
     case "remoteLink":
       return set((s) => ({ remoteLinks: event.url ? { ...s.remoteLinks, [event.id]: event.url } : omit(s.remoteLinks, event.id) }));
+    case "background": {
+      const { id, background } = event;
+      const any = background.jobs.length + background.schedules.length > 0;
+      return set((s) => ({ background: any ? { ...s.background, [id]: background } : omit(s.background, id) }));
+    }
     case "overnight":
       return set({ overnight: event.state });
     case "usage":

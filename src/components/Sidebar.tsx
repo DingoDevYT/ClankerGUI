@@ -7,6 +7,7 @@ import { deleteChat, goHome, newChat, openChat, openHelper, openSessionSettings,
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { ClankFace, Mascot } from "./Mascot";
+import { JobsMark } from "./Jobs";
 import { OvernightButton } from "./OvernightBar";
 import { Resizer } from "./Resizer";
 import { openProjectMenu, ProjectStyleMenu } from "./StylePicker";
@@ -74,6 +75,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
         <span className="sr-only">{look.text}</span>
         {opening && <span aria-label="Opening" className="working-dot ml-auto size-1.5 shrink-0 rounded-full bg-accent" />}
       </button>
+      <JobsMark id={chat.id} />
       {look.form === "padlock" && <span className="ml-1.5 shrink-0 rounded-lg bg-accent px-2 py-0.5 text-xs font-bold text-accent-ink">Needs you</span>}
       {helpers > 0 && (
         <button

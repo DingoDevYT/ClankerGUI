@@ -16,6 +16,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `remove_queued` | `conversationId, itemId` | nothing | yes |
 | `send_now` | `conversationId, itemId` | nothing; the running reply drops its current step and reads the queued message at once | yes |
 | `stop_message` | `conversationId` | nothing | yes |
+| `stop_job` | `conversationId, jobId` | nothing; ends one job in the background, and a `background` event follows | yes |
 | `answer_permission` | `conversationId, requestId, decision, message: string or null` | nothing | yes |
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
 | `rename_conversation` | `id, title` | nothing | yes |

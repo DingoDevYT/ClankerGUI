@@ -47,6 +47,8 @@ const KEY_LIMIT: Duration = Duration::from_secs(5);
 /// life when a reply or something in the background still is.
 const IDLE_LIMIT: Duration = Duration::from_secs(600);
 const WORK_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
+/// With something scheduled there is little to hear until it is time, which can be once a week.
+const SCHEDULE_LIMIT: Duration = Duration::from_secs(8 * 24 * 60 * 60);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Source {
@@ -372,6 +374,7 @@ struct Keeper {
     /// A reply is being written, or something runs in the background.
     busy: bool,
     background: usize,
+    scheduled: bool,
     quiet_since: Instant,
     over: bool,
 }
@@ -421,8 +424,13 @@ impl Keeper {
     }
 
     fn is_forgotten(&self) -> bool {
-        let working = !self.over && (self.busy || self.background > 0);
-        self.client.is_none() && self.quiet_since.elapsed() > if working { WORK_LIMIT } else { IDLE_LIMIT }
+        let limit = match () {
+            _ if self.over => IDLE_LIMIT,
+            _ if self.scheduled => SCHEDULE_LIMIT,
+            _ if self.busy || self.background > 0 => WORK_LIMIT,
+            _ => IDLE_LIMIT,
+        };
+        self.client.is_none() && self.quiet_since.elapsed() > limit
     }
 }
 
@@ -449,6 +457,7 @@ async fn serve(plan: Plan) {
         client: None,
         busy: false,
         background: 0,
+        scheduled: false,
         quiet_since: Instant::now(),
         over: false,
     };
@@ -491,6 +500,7 @@ async fn serve(plan: Plan) {
                         }
                         keeper.busy = !about["turn"].is_null();
                         keeper.background = about["background"].as_u64().unwrap_or_default() as usize;
+                        keeper.scheduled = about["schedules"].as_array().is_some_and(|all| !all.is_empty());
                         keeper.about = about;
                     }
                     Some(Order::End) => return,

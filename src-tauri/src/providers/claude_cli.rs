@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex as StdMutex, OnceLock,
+        Arc, Mutex as StdMutex, OnceLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -22,8 +22,9 @@ use tokio::{
 };
 
 use super::{
-    claude_extensions::{self, CHROME}, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
-    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
+    claude_extensions::{self, CHROME}, Background, BackgroundJob, BackgroundSink, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
+    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Schedule, Turn, TurnControl,
+    TurnRequest, TurnSummary,
 };
 use crate::{
     images,
@@ -39,7 +40,7 @@ const STOP_GRACE: Duration = Duration::from_secs(4);
 const IDLE_LIMIT: Duration = Duration::from_secs(600);
 const MAX_IDLE: usize = 3;
 /// Chats in the Claude app, or with something running in the background, are kept for longer.
-const MAX_NEEDED: usize = 8;
+const MAX_NEEDED: usize = 16;
 const REMOTE: &str = "remote";
 const REMOTE_LIMIT: Duration = Duration::from_secs(20);
 /// How long to wait for what was said before showing a turn that began without us.
@@ -87,7 +88,14 @@ struct About {
     told: Option<String>,
     shared: bool,
     link: Option<String>,
+    /// How many jobs and schedules there are. It is all that versions before 0.6 wrote down.
     background: usize,
+    #[serde(default)]
+    jobs: Vec<BackgroundJob>,
+    #[serde(default)]
+    schedules: Vec<Schedule>,
+    #[serde(default)]
+    spent: Option<f64>,
     /// The reply being written, if there is one, and whether everything since belongs to it.
     turn: Option<Turn>,
     begun: bool,
@@ -106,8 +114,13 @@ struct Session {
     shared: bool,
     /// Its answer: the chat's place in the Claude app, or why there is none.
     link: Option<Result<Link, String>>,
-    /// Commands and sub-agents that go on after a reply has ended.
-    background: usize,
+    /// What goes on after a reply has ended, and who hears of it.
+    background: Background,
+    beside: BackgroundSink,
+    /// What the process has cost up to its last reply, in dollars; None when that is not known.
+    spent: Option<f64>,
+    /// Calls that make, list or remove schedules, until their answer comes.
+    scheduling: HashMap<String, Value>,
     /// The mode to go back to if Claude refuses the one it was just given.
     mode_before: String,
 }
@@ -115,6 +128,10 @@ struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.kept.end();
+        if !self.background.is_empty() {
+            let schedules = mem::take(&mut self.background.schedules);
+            (self.beside)(&self.id, Background { jobs: vec![], schedules, asleep: true });
+        }
     }
 }
 
@@ -153,6 +170,8 @@ struct Sessions {
     outside: OnceLock<Outside>,
     /// Chats with a turn of ours under way.
     busy: StdMutex<HashSet<String>>,
+    /// The process of each chat, for what has to reach it at any time.
+    kept: StdMutex<HashMap<String, Weak<Kept>>>,
     /// Chats put in the Claude app, or kept out of it, one by one.
     sharing: StdMutex<HashMap<String, bool>>,
     /// The tool servers Claude loads in each folder.
@@ -225,7 +244,10 @@ async fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
         links: Arc::new(|_, _| {}),
         shared: false,
         link: None,
-        background: 0,
+        background: Background::default(),
+        beside: Arc::new(|_, _| {}),
+        spent: Some(0.0),
+        scheduling: HashMap::new(),
     })
 }
 
@@ -308,7 +330,10 @@ impl Session {
             told: self.told.clone(),
             shared: self.shared,
             link: self.link.as_ref().and_then(|link| link.as_ref().ok()).map(|link| link.url.clone()),
-            background: self.background,
+            background: self.background.jobs.len() + self.background.schedules.len(),
+            jobs: self.background.jobs.clone(),
+            schedules: self.background.schedules.clone(),
+            spent: self.spent,
             turn: turn.cloned(),
             begun,
         };
@@ -383,18 +408,20 @@ impl Session {
 
     /// Whether something would be lost if the process ended now.
     fn is_needed(&self) -> bool {
-        self.background > 0 || matches!(self.link, Some(Ok(_)))
+        !self.background.is_empty() || matches!(self.link, Some(Ok(_)))
     }
 
-    /// Follows what outlives a single turn.
-    fn notice(&mut self, message: &Value) {
+    /// Follows what outlives a single turn. `at` is when it was said.
+    fn notice(&mut self, message: &Value, at: i64) {
+        let before = self.background.clone();
+        follow_background(&mut self.background, &mut self.scheduling, message, at);
+        if self.background != before {
+            (self.beside)(&self.id, self.background.clone());
+        }
         let answer = &message["response"];
         match (message["type"].as_str().unwrap_or_default(), message["subtype"].as_str().unwrap_or_default()) {
             // Summarizing or clearing a chat can drop what it was told since it started.
             (_, "compact_boundary") | ("conversation_reset", _) => self.told = None,
-            ("system", "background_tasks_changed") => {
-                self.background = count_background(message);
-            }
             ("system", "bridge_state") => {
                 let up = ["ready", "connecting", "connected", "reconnecting"];
                 if self.link.is_some() && !up.contains(&message["state"].as_str().unwrap_or_default()) {
@@ -436,9 +463,65 @@ fn parse(line: &Line) -> Value {
     if line.from == Source::Out { serde_json::from_str(&line.text).unwrap_or_default() } else { Value::Null }
 }
 
-/// Commands and sub-agents that go on in the background, from the message that lists them.
+/// Commands and sub-agents that go on in the background, from the message that lists all of them.
+fn background_tasks(message: &Value) -> impl Iterator<Item = &Value> {
+    message["tasks"].as_array().into_iter().flatten().filter(|task| task["ambient"] != true)
+}
+
 pub fn count_background(message: &Value) -> usize {
-    message["tasks"].as_array().into_iter().flatten().filter(|task| task["ambient"] != true).count()
+    background_tasks(message).count()
+}
+
+fn follow_background(now: &mut Background, scheduling: &mut HashMap<String, Value>, message: &Value, at: i64) {
+    now.schedules.retain(|schedule| !schedule.is_over(at));
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    let blocks = || message["message"]["content"].as_array().into_iter().flatten();
+    match message["type"].as_str().unwrap_or_default() {
+        "system" if message["subtype"] == "background_tasks_changed" => {
+            let old = mem::take(&mut now.jobs);
+            let job = |task: &Value| {
+                let id = text(&task["task_id"]);
+                let started_at = old.iter().find(|job| job.id == id).map_or(at, |job| job.started_at);
+                BackgroundJob { id, kind: text(&task["task_type"]), description: text(&task["description"]), started_at }
+            };
+            now.jobs = background_tasks(message).map(job).collect();
+        }
+        "assistant" => {
+            let calls = blocks().filter(|block| block["name"].as_str().is_some_and(|name| name.starts_with("Cron")));
+            scheduling.extend(calls.map(|call| (text(&call["id"]), call.clone())));
+        }
+        "user" => {
+            for result in blocks().filter(|block| block["type"] == "tool_result") {
+                let Some(call) = scheduling.remove(result["tool_use_id"].as_str().unwrap_or_default()) else { continue };
+                if result["is_error"] == true {
+                    continue;
+                }
+                let (asked, answer) = (&call["input"], &message["tool_use_result"]);
+                let schedule = |said: &Value, about: &Value| Schedule {
+                    id: text(&said["id"]),
+                    cron: text(&about["cron"]),
+                    text: text(&said["humanSchedule"]),
+                    prompt: text(&about["prompt"]),
+                    recurring: said["recurring"] == true,
+                    next_at: said["nextFireAt"].as_i64(),
+                };
+                match call["name"].as_str().unwrap_or_default() {
+                    "CronCreate" => {
+                        let new = schedule(answer, asked);
+                        now.schedules.retain(|old| old.id != new.id);
+                        now.schedules.push(new);
+                    }
+                    "CronDelete" => now.schedules.retain(|old| asked["id"] != old.id.as_str()),
+                    "CronList" if answer["jobs"].is_array() => {
+                        let all = answer["jobs"].as_array().into_iter().flatten();
+                        now.schedules = all.map(|job| schedule(job, job)).collect();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// What a person or another chat said to start a turn. None for the CLI's own notices.
@@ -875,10 +958,17 @@ impl Sessions {
         Some(session)
     }
 
-    async fn start(&self, launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
+    async fn start(&self, launch: Launch, request: &TurnRequest, resume: Option<&Resume>) -> Result<Session, String> {
+        let TurnRequest { conversation_id, schedules, .. } = request;
         let mut session = start_chat(launch, conversation_id, resume).await?;
+        self.kept.lock().unwrap().insert(conversation_id.into(), Arc::downgrade(&session.kept));
         if let Some(outside) = self.outside.get() {
             session.links = outside.link.clone();
+            session.beside = outside.background.clone();
+        }
+        if resume.is_some() && !schedules.is_empty() {
+            session.background.schedules = schedules.to_vec();
+            (session.beside)(conversation_id, session.background.clone());
         }
         Ok(session)
     }
@@ -931,7 +1021,11 @@ impl Sessions {
             let Some(line) = line else { break };
             let message = parse(&line);
             if message["subtype"] != "init" {
-                session.notice(&message);
+                let before = session.background.clone();
+                session.notice(&message, line.at);
+                if session.background != before {
+                    session.note_down(None, false, true);
+                }
                 if session.is_needed() != needed {
                     since = Instant::now();
                     self.update(&id, number, Some(!needed)).await;
@@ -941,7 +1035,7 @@ impl Sessions {
             let (held, text) = session.opening(line).await;
             let turn = self.outside.get().and_then(|outside| (outside.turn)(&id, text));
             let Some((events, mut control)) = turn else {
-                held.iter().for_each(|line| session.notice(&parse(line)));
+                held.iter().for_each(|line| session.notice(&parse(line), line.at));
                 continue;
             };
             session.note_down(Some(&control.turn), false, false);
@@ -1004,7 +1098,7 @@ impl Sessions {
         let fresh = idle.is_none();
         let mut session = match idle {
             Some(session) => session,
-            None => self.start(launch, &request.conversation_id, resume).await?,
+            None => self.start(launch, request, resume).await?,
         };
         session.share(shared.then_some(&request.title)).await?;
         let prompt = match resume {
@@ -1054,10 +1148,15 @@ async fn drive(
     // Messages sent in between that Claude has not read yet, and how long to wait for that.
     let mut unheard: HashSet<String> = HashSet::new();
     let mut settle_at: Option<Instant> = None;
-    let summary = |stopped, output_tokens| TurnSummary {
+    // Claude counts for as long as its process runs.
+    let spent_before = session.spent;
+    let mut cost = None;
+    let summary = |stopped, output_tokens, cost| TurnSummary {
         stopped,
         duration_ms: Some((now_ms() - started_at).max(0) as u64),
         output_tokens: Some(output_tokens),
+        cost,
+        share: None,
     };
     loop {
         let line = match held.pop_front() {
@@ -1095,7 +1194,7 @@ async fn drive(
                     continue;
                 }
                 _ = sleep_until(settle_at.unwrap_or_else(Instant::now)), if settle_at.is_some() => {
-                    return Ok(Ended { summary: summary(false, output_tokens), reusable: false });
+                    return Ok(Ended { summary: summary(false, output_tokens, cost), reusable: false });
                 }
                 _ = control.cancel.cancelled(), if give_up_at.is_none() => {
                     give_up_at = Some(Instant::now() + STOP_GRACE);
@@ -1145,7 +1244,7 @@ async fn drive(
         }
         translator.now = line.at;
         let message = parse(&line);
-        session.notice(&message);
+        session.notice(&message, line.at);
         if message["subtype"] == "init" {
             begun = true;
             settle_at = None;
@@ -1163,6 +1262,8 @@ async fn drive(
         }
         if message["type"] == "result" && begun {
             output_tokens += message["usage"]["output_tokens"].as_u64().unwrap_or(0);
+            session.spent = message["total_cost_usd"].as_f64().or(session.spent);
+            cost = session.spent.zip(spent_before).map(|(now, before)| (now - before).max(0.0));
             if !stopping && let Some(error) = result_error(&message) {
                 return Err(error);
             }
@@ -1178,7 +1279,7 @@ async fn drive(
                 continue;
             }
             return Ok(Ended {
-                summary: summary(stopping, output_tokens),
+                summary: summary(stopping, output_tokens, cost),
                 reusable: helpers == 0 && unheard.is_empty(),
             });
         }
@@ -1390,7 +1491,15 @@ impl Provider for ClaudeCliProvider {
         result
     }
 
+    async fn stop_job(&self, conversation_id: &str, job: &str) -> Result<(), String> {
+        let kept = self.0.kept.lock().unwrap().get(conversation_id).and_then(Weak::upgrade);
+        let request = json!({ "subtype": "stop_task", "task_id": job });
+        let message = json!({ "type": "control_request", "request_id": "stop-job", "request": request });
+        kept.ok_or("That has ended already.")?.say(message.to_string())
+    }
+
     async fn release(&self, conversation_id: &str) {
+        self.0.kept.lock().unwrap().remove(conversation_id);
         self.0.sharing.lock().unwrap().remove(conversation_id);
         self.0.idle.lock().await.remove(conversation_id);
     }
@@ -1403,10 +1512,23 @@ impl Provider for ClaudeCliProvider {
         let sessions = &self.0;
         let Some(outside) = sessions.outside.get() else { return };
         for (kept, output, about) in keeper::running().await {
-            let Ok(About { chat, launch, told, shared, link, background, turn, begun }) = serde_json::from_value(about) else {
+            let Ok(About { chat, launch, told, shared, link, background, mut jobs, schedules, spent, turn, begun }) =
+                serde_json::from_value(about)
+            else {
                 kept.end();
                 continue;
             };
+            // From a version that only counted them.
+            let unknown = background.saturating_sub(jobs.len() + schedules.len());
+            jobs.extend((0..unknown).map(|_| BackgroundJob {
+                id: String::new(),
+                kind: String::new(),
+                description: "Started before ClankerGUI was updated".into(),
+                started_at: now_ms(),
+            }));
+            let background = Background { jobs, schedules, asleep: false };
+            sessions.kept.lock().unwrap().insert(chat.clone(), Arc::downgrade(&kept));
+            (outside.background)(&chat, background.clone());
             pace::track(&chat, &launch.pace, launch.own_cpu, &kept);
             let links = outside.link.clone();
             let link = link.map(|url| {
@@ -1414,8 +1536,21 @@ impl Provider for ClaudeCliProvider {
                 Ok(Link { id: chat.clone(), url, report: links.clone() })
             });
             let mode_before = launch.mode.clone();
-            let session =
-                Session { launch, kept, output, told, id: chat.clone(), links, shared, link, background, mode_before };
+            let session = Session {
+                launch,
+                kept,
+                output,
+                told,
+                id: chat.clone(),
+                links,
+                shared,
+                link,
+                background,
+                beside: outside.background.clone(),
+                spent,
+                scheduling: HashMap::new(),
+                mode_before,
+            };
             let Some(turn) = turn else {
                 sessions.keep(session).await;
                 continue;
@@ -1448,13 +1583,13 @@ impl Provider for ClaudeCliProvider {
         let mut session = match sessions.take_idle(id, &launch).await {
             Some(session) => session,
             None if !enabled => return Ok(None),
-            None => sessions.start(launch, id, request.resume.as_ref()).await?,
+            None => sessions.start(launch, request, request.resume.as_ref()).await?,
         };
         session.share(enabled.then_some(&request.title)).await?;
         let until = Instant::now() + REMOTE_LIMIT;
         while enabled && session.link.is_none() {
             match tokio::time::timeout_at(until, session.output.recv()).await {
-                Ok(Some(line)) => session.notice(&parse(&line)),
+                Ok(Some(line)) => session.notice(&parse(&line), line.at),
                 Ok(None) => return Err("Claude closed before it could connect.".into()),
                 Err(_) => break,
             }
@@ -1473,6 +1608,61 @@ impl Provider for ClaudeCliProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat whose note cannot be read is ended, so every version has to understand the ones before it.
+    #[test]
+    fn what_older_versions_wrote_down_is_understood() {
+        let limits = json!({ "cpu": 45, "memory": 60, "total_cpu": 80, "idle": false });
+        let launch = json!({
+            "exe": "claude.exe", "cwd": "C:/work", "model": "opus", "effort": "default", "mode": "manual", "pace": "balanced",
+            "limits": limits, "own_cpu": null, "instructions": "", "rules": []
+        });
+        // As 0.4 and 0.5 did.
+        let note = json!({
+            "chat": "c", "launch": launch, "told": null, "shared": false, "link": null, "background": 2,
+            "turn": { "id": "t", "started_at": 5 }, "begun": true
+        });
+        let about: About = serde_json::from_value(note).unwrap();
+        assert_eq!((about.background, about.jobs.len(), about.spent), (2, 0, None));
+    }
+
+    #[test]
+    fn jobs_and_schedules_are_followed() {
+        let (mut now, mut scheduling) = (Background::default(), HashMap::new());
+        let mut hear = |message: Value, at| {
+            follow_background(&mut now, &mut scheduling, &message, at);
+            now.clone()
+        };
+        let tasks = |ids: &[&str]| {
+            let task = |id: &&str| json!({ "task_id": id, "task_type": "local_bash", "description": "Server", "ambient": *id == "quiet" });
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": ids.iter().map(task).collect::<Vec<_>>() })
+        };
+        assert_eq!(hear(tasks(&["a", "quiet"]), 10).jobs.len(), 1);
+        let jobs = hear(tasks(&["a", "b"]), 20).jobs;
+        assert_eq!((jobs[0].started_at, jobs[1].started_at, jobs[1].description.as_str()), (10, 20, "Server"));
+        assert!(hear(tasks(&[]), 30).jobs.is_empty());
+
+        let call = |id: &str, name: &str, input: Value| {
+            json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] } })
+        };
+        let answer = |id: &str, failed: bool, answer: Value| {
+            let content = [json!({ "type": "tool_result", "tool_use_id": id, "is_error": failed })];
+            json!({ "type": "user", "message": { "content": content }, "tool_use_result": answer })
+        };
+        hear(call("1", "CronCreate", json!({ "cron": "7 9 * * *", "prompt": "Oven" })), 40);
+        let made = hear(answer("1", false, json!({ "id": "x", "humanSchedule": "Every day", "recurring": true, "nextFireAt": 99 })), 41);
+        assert_eq!((made.schedules[0].prompt.as_str(), made.schedules[0].next_at, made.schedules[0].recurring), ("Oven", Some(99), true));
+        hear(call("2", "CronCreate", json!({ "cron": "bad", "prompt": "No" })), 42);
+        assert_eq!(hear(answer("2", true, json!("Error")), 43).schedules.len(), 1);
+        hear(call("3", "CronList", json!({})), 44);
+        let once = json!({ "id": "y", "cron": "58 23 30 12 *", "prompt": "Good night", "nextFireAt": 100 });
+        let all = json!({ "jobs": [{ "id": "x", "cron": "7 9 * * *", "prompt": "Oven", "recurring": true, "nextFireAt": 99 }, once] });
+        assert_eq!(hear(answer("3", false, all), 45).schedules.len(), 2);
+        hear(call("4", "CronDelete", json!({ "id": "x" })), 46);
+        assert_eq!(hear(answer("4", false, json!({ "id": "x" })), 47).schedules[0].id, "y");
+        // It ran, or never will.
+        assert!(hear(json!({ "type": "system" }), 200_000).is_empty());
+    }
 
     #[test]
     fn turns_from_outside_show_only_what_someone_said() {

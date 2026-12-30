@@ -177,6 +177,7 @@ export const PARTS = {
   clank: "Clank, wherever he is drawn",
   conveyor: "The conveyor belt with the helpers",
   status: "What the chat is doing right now",
+  jobs: "The button at the end of that row, when something runs in the background or is scheduled",
   composer: "The message box with everything around it",
   "message-box": "The box itself",
   "message-input": "The text field",

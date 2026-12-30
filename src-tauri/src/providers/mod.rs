@@ -16,7 +16,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_util::sync::CancellationToken;
 
-use crate::{setup::ChatSetup, store::Settings};
+use crate::{allowance::Share, setup::ChatSetup, store::Settings};
 
 pub type EventSink = Arc<dyn Fn(ProviderEvent) + Send + Sync>;
 
@@ -32,11 +32,67 @@ pub type ResumeTurns = Arc<dyn Fn(&str, &Turn) -> Option<(EventSink, TurnControl
 /// Reports where the provider's own apps can reach a chat, or None once they no longer can.
 pub type RemoteLinks = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
 
+/// Reports what goes on in a chat beside its replies, each time that changes.
+pub type BackgroundSink = Arc<dyn Fn(&str, Background) + Send + Sync>;
+
 /// How a provider tells the host about what it did not ask for.
 pub struct Outside {
     pub turn: OutsideTurns,
     pub resume: ResumeTurns,
     pub link: RemoteLinks,
+    pub background: BackgroundSink,
+}
+
+/// What goes on in a chat whether or not a reply is being written.
+#[derive(Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Background {
+    pub jobs: Vec<BackgroundJob>,
+    pub schedules: Vec<Schedule>,
+    /// Nothing runs for this chat now. Its schedules start again with its next message.
+    pub asleep: bool,
+}
+
+impl Background {
+    pub fn is_empty(&self) -> bool {
+        self.jobs.is_empty() && self.schedules.is_empty()
+    }
+}
+
+/// A command or a sub-agent that goes on by itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundJob {
+    /// Empty when the provider has not said it, and then it cannot be stopped by itself.
+    pub id: String,
+    /// What the provider calls this kind of job, such as "local_bash" or "local_agent".
+    pub kind: String,
+    pub description: String,
+    /// Milliseconds since 1970.
+    pub started_at: i64,
+}
+
+/// Something the model is told to do at a set time.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Schedule {
+    pub id: String,
+    /// Minute, hour, day, month and weekday, as cron writes them.
+    pub cron: String,
+    /// The same in words, if the provider has them.
+    pub text: String,
+    pub prompt: String,
+    pub recurring: bool,
+    /// The next time as the provider last said it, in milliseconds since 1970.
+    pub next_at: Option<i64>,
+}
+
+/// A schedule for one time is forgotten this long after it, in case nobody said that it ran.
+const PAST: i64 = 60_000;
+
+impl Schedule {
+    pub fn is_over(&self, now: i64) -> bool {
+        !self.recurring && self.next_at.is_some_and(|next| next + PAST < now)
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -128,6 +184,8 @@ pub struct TurnRequest {
     pub setup: Option<ChatSetup>,
     /// What a session that goes on has to hear about a setup that was changed since.
     pub news: Option<String>,
+    /// What the chat had scheduled, which a session that goes on takes up again.
+    pub schedules: Vec<Schedule>,
     pub cwd: PathBuf,
     pub resume: Option<Resume>,
     /// Earlier messages as plain text, for providers that keep no session of their own.
@@ -203,6 +261,12 @@ pub struct TurnSummary {
     pub stopped: bool,
     pub duration_ms: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// In dollars at list prices, whatever the owner's plan is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
+    /// What that is of the plan, which the host fills in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share: Option<Share>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -308,6 +372,10 @@ pub trait Provider: Send + Sync {
         events: EventSink,
         control: TurnControl,
     ) -> Result<TurnSummary, String>;
+    /// Ends one job in the background; `Outside::background` tells once it has ended.
+    async fn stop_job(&self, _conversation_id: &str, _job: &str) -> Result<(), String> {
+        Err(format!("{} has nothing running in the background.", self.info().name))
+    }
     /// Frees anything kept alive for a conversation that is being deleted.
     async fn release(&self, _conversation_id: &str) {}
     /// Called once at startup.

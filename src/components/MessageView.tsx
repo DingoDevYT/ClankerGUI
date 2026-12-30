@@ -1,6 +1,7 @@
 import { Bot, ChevronRight, CircleAlert } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { duration, findHelpers, type Helper } from "../lib/crew";
+import { shareText } from "../lib/overnight";
 import { openHelper } from "../lib/store";
 import type { Media, Message, Part, ToolPart } from "../lib/types";
 import { Activity } from "./Activity";
@@ -31,10 +32,12 @@ function UserMessage({ message }: { message: Message }) {
 
 function summaryText({ summary }: Message) {
   if (!summary) return "Interrupted before it finished";
-  const { stopped, durationMs, outputTokens } = summary;
+  const { stopped, durationMs, outputTokens, share } = summary;
   const tokens = outputTokens && `${outputTokens.toLocaleString()} tokens`;
-  return [stopped && "Stopped", durationMs && duration(durationMs), tokens].filter(Boolean).join(" · ");
+  return [stopped && "Stopped", durationMs && duration(durationMs), tokens, share && shareText(share)].filter(Boolean).join(" · ");
 }
+
+const SHARE_NOTE = "About how much of your plan this took: what it would cost at Claude's list prices, against what everything on this PC has used of your limit so far.";
 
 function CrewRow({ helpers }: { helpers: Helper[] }) {
   const back = helpers.filter((h) => h.endedAt).length;
@@ -94,7 +97,7 @@ function AssistantMessage({ message, live, cwd, media }: Props) {
           <span className="selectable wrap-anywhere whitespace-pre-wrap">{message.error}</span>
         </div>
       )}
-      {!live && !message.error && <div data-part="summary" className="text-xs text-faint tabular-nums">{summaryText(message)}</div>}
+      {!live && !message.error && <div data-part="summary" title={message.summary?.share && SHARE_NOTE} className="text-xs text-faint tabular-nums">{summaryText(message)}</div>}
     </div>
   );
 }

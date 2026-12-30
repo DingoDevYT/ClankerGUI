@@ -39,6 +39,7 @@ export const api = {
   removeQueued: (conversationId: string, itemId: string) => call<void>("remove_queued", { conversationId, itemId }),
   sendNow: (conversationId: string, itemId: string) => call<void>("send_now", { conversationId, itemId }),
   stopMessage: (conversationId: string) => call<void>("stop_message", { conversationId }),
+  stopJob: (conversationId: string, jobId: string) => call<void>("stop_job", { conversationId, jobId }),
   /** `message` tells Claude what to do instead of a declined action. */
   answerPermission: (conversationId: string, requestId: string, decision: Decision, message: string | null) =>
     call<void>("answer_permission", { conversationId, requestId, decision, message }),

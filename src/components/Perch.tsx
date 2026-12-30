@@ -6,6 +6,7 @@ import type { Conversation } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { Conveyor } from "./Conveyor";
 import { Elapsed } from "./Elapsed";
+import { JobsButton } from "./Jobs";
 import { Mascot } from "./Mascot";
 
 const CHEER = 2600;
@@ -44,6 +45,7 @@ export function Perch({ chat }: { chat: Conversation }) {
           </span>
         )}
       </div>
+      <JobsButton id={chat.id} />
     </div>
   );
 }

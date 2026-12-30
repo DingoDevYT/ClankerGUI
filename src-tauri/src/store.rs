@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::Mutex,
+};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -6,6 +10,7 @@ use serde_json::Value;
 
 use crate::{
     pace::{DEFAULT_TOTAL_CPU, Paces},
+    providers::Schedule,
     setup::{ChatSetup, Loadout, usual},
 };
 
@@ -195,6 +200,7 @@ impl Store {
                  last_seen_at INTEGER
              );
              CREATE TABLE IF NOT EXISTS closing (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS schedules (chat TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS origins (
                  key TEXT PRIMARY KEY,
                  chat TEXT NOT NULL UNIQUE,
@@ -410,6 +416,22 @@ impl Store {
     pub fn save_closing(&self, note: &impl Serialize) -> Result<(), String> {
         let json = serde_json::to_string(note).map_err(text)?;
         self.run("INSERT OR REPLACE INTO closing (id, json) VALUES (1, ?1)", [json])
+    }
+
+    /// What each chat has scheduled, for chats that have anything.
+    pub fn schedules(&self) -> Result<HashMap<String, Vec<Schedule>>, String> {
+        let db = self.0.lock().unwrap();
+        let mut query = db.prepare("SELECT chat, json FROM schedules").map_err(text)?;
+        let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(text)?;
+        rows.map(|row| row.map_err(text).map(|(chat, json)| (chat, serde_json::from_str(&json).unwrap_or_default()))).collect()
+    }
+
+    pub fn save_schedules(&self, chat: &str, schedules: &[Schedule]) -> Result<(), String> {
+        if schedules.is_empty() {
+            return self.run("DELETE FROM schedules WHERE chat = ?1", [chat]);
+        }
+        let json = serde_json::to_string(schedules).map_err(text)?;
+        self.run("INSERT OR REPLACE INTO schedules (chat, json) VALUES (?1, ?2)", [chat, &json])
     }
 
     /// Whether phone access is on, and the address it was given.

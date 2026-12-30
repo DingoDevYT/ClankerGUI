@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod allowance;
 mod clipboard;
 mod conversation;
 mod hub;
@@ -89,6 +90,12 @@ fn remove_queued(hub: State<Arc<Hub>>, conversation_id: String, item_id: String)
 #[tauri::command(async)]
 fn send_now(hub: State<Arc<Hub>>, conversation_id: String, item_id: String) {
     hub.send_now(&conversation_id, &item_id);
+}
+
+/// Ends one thing that runs in the background of a chat.
+#[tauri::command]
+async fn stop_job(hub: State<'_, Arc<Hub>>, conversation_id: String, job_id: String) -> Result<(), String> {
+    hub.stop_job(&conversation_id, &job_id).await
 }
 
 #[tauri::command(async)]
@@ -385,6 +392,7 @@ fn main() {
             remove_queued,
             send_now,
             stop_message,
+            stop_job,
             answer_permission,
             set_chat_options,
             rename_conversation,

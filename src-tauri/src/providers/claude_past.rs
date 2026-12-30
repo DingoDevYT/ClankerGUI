@@ -189,6 +189,11 @@ fn transcript(configs: &[PathBuf], cwd: &str, session_id: &str) -> Option<PathBu
     })
 }
 
+/// Where Claude Code keeps its chats on this PC.
+pub fn transcript_folders() -> Vec<PathBuf> {
+    Finder::new().configs.iter().map(|config| config.join("projects")).collect()
+}
+
 /// When Claude last wrote to a chat, in milliseconds since 1970.
 pub fn last_written(cwd: &str, session_id: &str) -> Option<i64> {
     let file = fs::metadata(transcript(&Finder::new().configs, cwd, session_id)?).ok()?;
@@ -507,7 +512,7 @@ fn clean(text: &str) -> String {
 }
 
 /// Milliseconds since 1970 for a time such as 2026-12-30T01:02:03.456Z.
-fn milliseconds(time: &str) -> Option<i64> {
+pub fn milliseconds(time: &str) -> Option<i64> {
     let part = |from: usize, to: usize| time.get(from..to)?.parse::<i64>().ok();
     let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     // Counting from March puts the leap day last.

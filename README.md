@@ -26,9 +26,10 @@ This is an early version. The phone app has not been tried on many phones yet.
 - Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along. So does Claude in Chrome, if you have it on by default in Claude Code.
 - Chats keep working while ClankerGUI updates, or when you close it. Open it again and you are back in the middle of them.
 - Send now: Claude drops the step it is on, reads your queued message at once and goes on from there.
-- How much of your plan is used is always in view, as a ring, a bar or a number.
+- How much of your plan is used is always in view, as a ring, a bar or a number. Under each reply it says about how much of it that reply took.
 - Settings for each session: its name, icon and colour, everything you chose when you set it up, and a search through all its pictures, video and sound.
 - Pictures, video and sound that Claude makes show up right in the chat. Open one to look through all of them with the arrow keys, or to find the file in its folder. Paste or drop anything in: pictures, files, folders, long text.
+- What Claude leaves running in the background, and the times it plans for itself, in a list for each chat, with a button to stop each job.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
