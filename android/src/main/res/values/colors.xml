@@ -1,0 +1,10 @@
+<resources>
+    <color name="graphite">#151618</color>
+    <color name="surface">#232528</color>
+    <color name="raised">#303338</color>
+    <color name="text">#f4f1ea</color>
+    <color name="muted">#a9a8a4</color>
+    <color name="clank">#f6c445</color>
+    <color name="press">#33808080</color>
+    <color name="ink">#231a05</color>
+</resources>

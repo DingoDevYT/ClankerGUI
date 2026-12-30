@@ -1,0 +1,283 @@
+pub mod claude_cli;
+#[cfg(test)]
+pub mod fake;
+mod planned;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio_util::sync::CancellationToken;
+
+use crate::{setup::ChatSetup, store::Settings};
+
+pub type EventSink = Arc<dyn Fn(ProviderEvent) + Send + Sync>;
+
+/// Reports a turn the host did not start, with the chat's id and what was sent, if anything.
+/// None if the chat is unknown or already working. The provider ends the turn by sending
+/// `Done` or `Failed` into the sink, once it is ready for the chat's next turn.
+pub type OutsideTurns = Arc<dyn Fn(&str, Option<String>) -> Option<(EventSink, TurnControl)> + Send + Sync>;
+
+/// Reports where the provider's own apps can reach a chat, or None once they no longer can.
+pub type RemoteLinks = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
+
+/// How a provider tells the host about what it did not ask for.
+pub struct Outside {
+    pub turn: OutsideTurns,
+    pub link: RemoteLinks,
+}
+
+#[derive(Serialize, Clone)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+impl Choice {
+    pub fn new(id: &str, name: &str, description: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+        }
+    }
+}
+
+/// What a provider offers in a given folder.
+#[derive(Serialize, Default)]
+pub struct Catalog {
+    pub models: Vec<Choice>,
+    /// Slash commands and skills; `id` is what follows the slash.
+    pub commands: Vec<Choice>,
+    /// Tool servers, such as Blender or Roblox Studio.
+    pub tools: Vec<Choice>,
+}
+
+#[derive(Serialize)]
+pub struct ProviderInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// False for placeholder entries that have no adapter yet.
+    pub available: bool,
+    pub modes: Vec<Choice>,
+}
+
+#[derive(Serialize, Default)]
+pub struct ProviderStatus {
+    pub ready: bool,
+    pub version: Option<String>,
+    pub path: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct HistoryMessage {
+    pub role: String,
+    pub text: String,
+}
+
+#[derive(Clone)]
+pub struct TurnRequest {
+    pub conversation_id: String,
+    /// What the chat is called, for showing it in other apps.
+    pub title: String,
+    pub prompt: String,
+    pub images: Vec<PathBuf>,
+    pub model: String,
+    pub mode: String,
+    /// Which of Settings::paces the chat runs at.
+    pub pace: String,
+    pub setup: Option<ChatSetup>,
+    pub cwd: PathBuf,
+    /// The provider's own session, as it reported it in `ProviderEvent::Session`.
+    pub session_id: Option<String>,
+    /// Earlier messages as plain text, for providers that keep no session of their own.
+    pub history: Vec<HistoryMessage>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum Decision {
+    Allow,
+    Always,
+    Deny,
+}
+
+pub struct PermissionReply {
+    pub request_id: String,
+    pub decision: Decision,
+    /// Told to the model when the decision is Deny.
+    pub message: Option<String>,
+}
+
+pub struct TurnControl {
+    pub cancel: CancellationToken,
+    pub replies: UnboundedReceiver<PermissionReply>,
+    /// Text for the model to read at its next step.
+    pub notes: UnboundedReceiver<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hunk {
+    pub old_start: u64,
+    pub new_start: u64,
+    /// Unified diff lines, each prefixed with '+', '-' or ' '.
+    pub lines: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    pub created: bool,
+    pub hunks: Vec<Hunk>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnSummary {
+    pub stopped: bool,
+    pub duration_ms: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ProviderEvent {
+    Session {
+        session_id: String,
+    },
+    Status {
+        text: Option<String>,
+    },
+    ModeChanged {
+        mode: String,
+    },
+    /// `parent_id` is the tool call that started the helper writing this, or None for
+    /// the main reply. The same goes for `ToolCall`.
+    TextDelta {
+        text: String,
+        parent_id: Option<String>,
+    },
+    ThinkingDelta {
+        text: String,
+        parent_id: Option<String>,
+    },
+    /// A sub-agent began working on the tool call `id`.
+    HelperStarted {
+        id: String,
+        name: String,
+        kind: Option<String>,
+        /// Milliseconds since 1970.
+        at: i64,
+    },
+    HelperFinished {
+        id: String,
+        /// "completed", "failed" or "stopped".
+        outcome: String,
+        report: String,
+        at: i64,
+    },
+    /// Sent once when a tool starts and again when its full input is known.
+    ToolCall {
+        id: String,
+        name: String,
+        parent_id: Option<String>,
+        input: Option<Value>,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+        change: Option<FileChange>,
+    },
+    PermissionRequest {
+        id: String,
+        tool_id: Option<String>,
+        tool: String,
+        input: Value,
+        reason: Option<String>,
+        /// Label for the "remember this" choice; None when it does not apply.
+        always_label: Option<String>,
+    },
+    PermissionClosed {
+        id: String,
+    },
+    Raw {
+        stream: &'static str,
+        line: String,
+    },
+    /// The host sends exactly one of these two last, from what `run_turn` returned.
+    Done {
+        summary: TurnSummary,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[async_trait]
+pub trait Provider: Send + Sync {
+    fn info(&self) -> ProviderInfo;
+    async fn status(&self, settings: &Settings) -> ProviderStatus;
+    async fn catalog(&self, settings: &Settings, cwd: &Path) -> Result<Catalog, String>;
+    /// Runs one user turn, streaming events, and returns when the reply is complete,
+    /// stopped through `control.cancel`, or failed.
+    async fn run_turn(
+        &self,
+        settings: &Settings,
+        request: TurnRequest,
+        events: EventSink,
+        control: TurnControl,
+    ) -> Result<TurnSummary, String>;
+    /// Frees anything kept alive for a conversation that is being deleted.
+    async fn release(&self, _conversation_id: &str) {}
+    /// Called once at startup.
+    fn on_outside(&self, _host: Outside) {}
+    /// Lets the provider's own apps control a chat, and returns the address if there is one.
+    /// The request has no prompt; it is there so a process can be started if none is running.
+    /// `enabled` is the owner's choice for this chat, or None to go by the setting.
+    async fn set_remote_control(
+        &self,
+        _settings: &Settings,
+        _request: &TurnRequest,
+        _enabled: Option<bool>,
+    ) -> Result<Option<String>, String> {
+        Err(format!("{} cannot be controlled from another app.", self.info().name))
+    }
+}
+
+pub struct ProviderRegistry(pub Vec<Arc<dyn Provider>>);
+
+impl ProviderRegistry {
+    pub fn new() -> Self {
+        Self(vec![
+            Arc::new(claude_cli::ClaudeCliProvider::default()),
+            Arc::new(planned::PlannedProvider::new("openai", "OpenAI-compatible API")),
+            Arc::new(planned::PlannedProvider::new("ollama", "Ollama")),
+            Arc::new(planned::PlannedProvider::new("gemini", "Gemini")),
+        ])
+    }
+
+    pub fn all(&self) -> &[Arc<dyn Provider>] {
+        &self.0
+    }
+
+    pub fn get(&self, id: &str) -> Result<Arc<dyn Provider>, String> {
+        self.0
+            .iter()
+            .find(|p| p.info().id == id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown provider: {id}"))
+    }
+}

@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="phone"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/phone_shortcut">
+        <intent
+            android:action="com.clankergui.phone.PHONE"
+            android:targetClass="com.clankergui.phone.MainActivity"
+            android:targetPackage="com.clankergui.phone" />
+    </shortcut>
+</shortcuts>

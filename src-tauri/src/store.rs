@@ -1,0 +1,365 @@
+use std::{collections::BTreeMap, path::Path, sync::Mutex};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{
+    pace::{DEFAULT_TOTAL_CPU, Paces},
+    setup::{ChatSetup, Loadout},
+};
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub theme: String,
+    /// What to call the owner.
+    pub name: String,
+    pub claude_path: Option<String>,
+    pub default_cwd: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub mode: String,
+    pub pace: String,
+    /// Make every chat controllable from the Claude app.
+    pub remote_control: bool,
+    /// The owner's standing instructions, added to every chat.
+    pub house_prompt: String,
+    pub paces: Paces,
+    /// The most all chats together may use of the processor, in percent.
+    pub total_cpu: u32,
+    pub loadouts: Vec<Loadout>,
+    /// Skills picked for chats, latest first.
+    pub recent_skills: Vec<String>,
+    /// The look of the whole app, and of projects that have their own, by folder in lower case.
+    pub style: String,
+    pub project_styles: BTreeMap<String, String>,
+    /// What the owner lets each style's add-ons do, by style and then by file.
+    pub style_grants: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// Goes up when a style in use changes, so every screen loads it again.
+    pub style_revision: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            name: String::new(),
+            claude_path: None,
+            default_cwd: None,
+            provider: "claude-cli".into(),
+            model: "default".into(),
+            mode: "manual".into(),
+            pace: "balanced".into(),
+            remote_control: false,
+            house_prompt: String::new(),
+            paces: Paces::default(),
+            total_cpu: DEFAULT_TOTAL_CPU,
+            loadouts: vec![],
+            recent_skills: vec![],
+            style: "clanker".into(),
+            project_styles: BTreeMap::new(),
+            style_grants: BTreeMap::new(),
+            style_revision: 0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationMeta {
+    pub id: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub mode: String,
+    pub pace: String,
+    pub cwd: Option<String>,
+    pub session_id: Option<String>,
+    pub updated_at: i64,
+    /// None when the setup screen was skipped.
+    pub setup: Option<ChatSetup>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Conversation {
+    #[serde(flatten)]
+    pub meta: ConversationMeta,
+    pub messages: Vec<Value>,
+}
+
+/// A paired phone.
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub token_hash: Vec<u8>,
+    pub paired_at: i64,
+    pub last_seen_at: Option<i64>,
+}
+
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup";
+
+fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
+    Ok(ConversationMeta {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        provider: row.get(2)?,
+        model: row.get(3)?,
+        mode: row.get(4)?,
+        pace: row.get(5)?,
+        cwd: row.get(6)?,
+        session_id: row.get(7)?,
+        updated_at: row.get(8)?,
+        // One that cannot be read asks about everything, rather than leaving the chat without limits.
+        setup: row.get::<_, Option<String>>(9)?.map(|json| serde_json::from_str(&json).unwrap_or_default()),
+    })
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    format!("Could not access saved data: {error}")
+}
+
+pub struct Store(Mutex<Connection>);
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        Self::init(Connection::open(path).map_err(text)?)
+    }
+
+    fn init(db: Connection) -> Result<Self, String> {
+        db.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE IF NOT EXISTS conversations (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 mode TEXT NOT NULL,
+                 pace TEXT NOT NULL DEFAULT 'balanced',
+                 cwd TEXT,
+                 session_id TEXT,
+                 updated_at INTEGER NOT NULL,
+                 messages TEXT NOT NULL,
+                 setup TEXT
+             );
+             CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
+             CREATE TABLE IF NOT EXISTS devices (
+                 id TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 token_hash BLOB NOT NULL,
+                 paired_at INTEGER NOT NULL,
+                 last_seen_at INTEGER
+             );",
+        )
+        .map_err(text)?;
+        // Databases from before chats had a pace.
+        if db.prepare("SELECT pace FROM conversations").is_err() {
+            db.execute_batch("ALTER TABLE conversations ADD COLUMN pace TEXT NOT NULL DEFAULT 'balanced'")
+                .map_err(text)?;
+        }
+        if db.prepare("SELECT setup FROM conversations").is_err() {
+            db.execute_batch("ALTER TABLE conversations ADD COLUMN setup TEXT").map_err(text)?;
+        }
+        Ok(Self(Mutex::new(db)))
+    }
+
+    pub fn list(&self) -> Result<Vec<ConversationMeta>, String> {
+        let db = self.0.lock().unwrap();
+        let mut query = db
+            .prepare(&format!(
+                "SELECT {META} FROM conversations ORDER BY updated_at DESC"
+            ))
+            .map_err(text)?;
+        let rows = query.query_map([], read_meta).map_err(text)?;
+        rows.collect::<Result<_, _>>().map_err(text)
+    }
+
+    pub fn get(&self, id: &str) -> Result<Conversation, String> {
+        self.find(id)?.ok_or_else(|| "That chat no longer exists.".into())
+    }
+
+    pub fn find(&self, id: &str) -> Result<Option<Conversation>, String> {
+        let row: Option<(_, String)> = self
+            .0
+            .lock()
+            .unwrap()
+            .query_row(
+                &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
+                [id],
+                |row| Ok((read_meta(row)?, row.get(10)?)),
+            )
+            .optional()
+            .map_err(text)?;
+        row.map(|(meta, messages)| {
+            let messages = serde_json::from_str(&messages).map_err(text)?;
+            Ok(Conversation { meta, messages })
+        })
+        .transpose()
+    }
+
+    /// The messages of every chat whose saved text contains this string somewhere.
+    pub fn messages_with(&self, string: &str) -> Result<Vec<Vec<Value>>, String> {
+        let db = self.0.lock().unwrap();
+        let mut query = db
+            .prepare("SELECT messages FROM conversations WHERE instr(messages, ?1) > 0")
+            .map_err(text)?;
+        let quoted = Value::from(string).to_string();
+        let rows = query.query_map([quoted], |row| row.get::<_, String>(0)).map_err(text)?;
+        rows.map(|row| serde_json::from_str(&row.map_err(text)?).map_err(text)).collect()
+    }
+
+    pub fn save(&self, conversation: &Conversation) -> Result<(), String> {
+        let m = &conversation.meta;
+        self.run(
+            &format!(
+                "INSERT OR REPLACE INTO conversations ({META}, messages)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+            ),
+            params![
+                m.id,
+                m.title,
+                m.provider,
+                m.model,
+                m.mode,
+                m.pace,
+                m.cwd,
+                m.session_id,
+                m.updated_at,
+                m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
+                serde_json::to_string(&conversation.messages).map_err(text)?
+            ],
+        )
+    }
+
+    fn run(&self, sql: &str, values: impl rusqlite::Params) -> Result<(), String> {
+        self.0.lock().unwrap().execute(sql, values).map_err(text)?;
+        Ok(())
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.run("DELETE FROM conversations WHERE id = ?1", [id])
+    }
+
+    pub fn settings(&self) -> Result<Settings, String> {
+        let json: Option<String> = self
+            .0
+            .lock()
+            .unwrap()
+            .query_row("SELECT json FROM settings WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(text)?;
+        json.map_or(Ok(Settings::default()), |j| {
+            serde_json::from_str(&j).map_err(text)
+        })
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
+        let json = serde_json::to_string(settings).map_err(text)?;
+        self.run("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)", [json])
+    }
+
+    /// Whether phone access is on, and the address it was given.
+    pub fn remote(&self) -> Result<(bool, Option<String>), String> {
+        let db = self.0.lock().unwrap();
+        let row = db.query_row("SELECT enabled, address FROM remote", [], |row| Ok((row.get(0)?, row.get(1)?)));
+        Ok(row.optional().map_err(text)?.unwrap_or_default())
+    }
+
+    pub fn save_remote(&self, enabled: bool, address: Option<&str>) -> Result<(), String> {
+        self.run("INSERT OR REPLACE INTO remote (id, enabled, address) VALUES (1, ?1, ?2)", params![enabled, address])
+    }
+
+    pub fn devices(&self) -> Result<Vec<Device>, String> {
+        let db = self.0.lock().unwrap();
+        let mut query = db
+            .prepare("SELECT id, name, token_hash, paired_at, last_seen_at FROM devices ORDER BY paired_at DESC")
+            .map_err(text)?;
+        let rows = query.query_map([], |row| {
+            Ok(Device {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                token_hash: row.get(2)?,
+                paired_at: row.get(3)?,
+                last_seen_at: row.get(4)?,
+            })
+        });
+        rows.map_err(text)?.collect::<Result<_, _>>().map_err(text)
+    }
+
+    pub fn add_device(&self, device: &Device) -> Result<(), String> {
+        let Device { id, name, token_hash, paired_at, last_seen_at } = device;
+        self.run("INSERT INTO devices VALUES (?1, ?2, ?3, ?4, ?5)", params![id, name, token_hash, paired_at, last_seen_at])
+    }
+
+    pub fn device_seen(&self, id: &str, at: i64) -> Result<(), String> {
+        self.run("UPDATE devices SET last_seen_at = ?2 WHERE id = ?1", params![id, at])
+    }
+
+    pub fn remove_device(&self, id: &str) -> Result<(), String> {
+        self.run("DELETE FROM devices WHERE id = ?1", [id])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn conversations_and_settings_round_trip() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        assert_eq!(store.settings().unwrap(), Settings::default());
+        let settings = Settings {
+            theme: "light".into(),
+            ..Default::default()
+        };
+        store.save_settings(&settings).unwrap();
+        assert_eq!(store.settings().unwrap(), settings);
+
+        let mut chat = Conversation {
+            meta: ConversationMeta {
+                id: "a".into(),
+                title: "First".into(),
+                provider: "claude-cli".into(),
+                model: "default".into(),
+                mode: "manual".into(),
+                pace: "quiet".into(),
+                cwd: Some("C:\\work".into()),
+                session_id: None,
+                updated_at: 1,
+                setup: None,
+            },
+            messages: vec![json!({ "role": "user", "text": "héllo 🤖" })],
+        };
+        store.save(&chat).unwrap();
+        chat.meta.session_id = Some("s1".into());
+        chat.meta.title = "Renamed".into();
+        chat.meta.setup = Some(ChatSetup { note: "n".into(), ..Default::default() });
+        store.save(&chat).unwrap();
+        assert_eq!(store.get("a").unwrap(), chat);
+        assert_eq!(store.list().unwrap(), vec![chat.meta]);
+        store.delete("a").unwrap();
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn older_databases_gain_a_pace() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL,
+                 model TEXT NOT NULL, mode TEXT NOT NULL, cwd TEXT, session_id TEXT,
+                 updated_at INTEGER NOT NULL, messages TEXT NOT NULL);
+             INSERT INTO conversations VALUES ('a', 'Old', 'claude-cli', 'default', 'manual', NULL, NULL, 1, '[]');",
+        )
+        .unwrap();
+        let mut chat = Store::init(db).unwrap().get("a").unwrap();
+        assert_eq!((chat.meta.pace.as_str(), chat.meta.updated_at), ("balanced", 1));
+        chat.meta.pace = "quiet".into();
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        store.save(&chat).unwrap();
+        assert_eq!(store.get("a").unwrap(), chat);
+    }
+}

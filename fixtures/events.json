@@ -1,0 +1,340 @@
+[
+ {
+  "name": "text, tools and results land in order",
+  "events": [
+   {
+    "type": "textDelta",
+    "text": "\n\nLook",
+    "parentId": null
+   },
+   {
+    "type": "textDelta",
+    "text": "ing 🤖",
+    "parentId": null
+   },
+   {
+    "type": "toolCall",
+    "id": "t",
+    "name": "Read",
+    "parentId": null,
+    "input": null
+   },
+   {
+    "type": "toolCall",
+    "id": "t",
+    "name": "Read",
+    "parentId": null,
+    "input": {
+     "file_path": "a.txt"
+    }
+   },
+   {
+    "type": "toolResult",
+    "id": "t",
+    "output": "hi",
+    "isError": false,
+    "change": null
+   },
+   {
+    "type": "textDelta",
+    "text": "\n\nDone",
+    "parentId": null
+   }
+  ],
+  "parts": [
+   {
+    "type": "text",
+    "text": "Looking 🤖"
+   },
+   {
+    "type": "tool",
+    "id": "t",
+    "name": "Read",
+    "parentId": null,
+    "input": {
+     "file_path": "a.txt"
+    },
+    "output": "hi",
+    "isError": false,
+    "change": null
+   },
+   {
+    "type": "text",
+    "text": "Done"
+   }
+  ]
+ },
+ {
+  "name": "helpers write at the same time as the main reply",
+  "events": [
+   {
+    "type": "toolCall",
+    "id": "h1",
+    "name": "Agent",
+    "parentId": null,
+    "input": {
+     "description": "Find it",
+     "prompt": "go"
+    }
+   },
+   {
+    "type": "helperStarted",
+    "id": "h1",
+    "name": "Find it",
+    "kind": "Explore",
+    "at": 1000
+   },
+   {
+    "type": "toolResult",
+    "id": "h1",
+    "output": "Async agent launched",
+    "isError": false,
+    "change": null
+   },
+   {
+    "type": "toolCall",
+    "id": "h2",
+    "name": "Agent",
+    "parentId": null,
+    "input": {
+     "description": "Test it"
+    }
+   },
+   {
+    "type": "helperStarted",
+    "id": "h2",
+    "name": "Test it",
+    "kind": null,
+    "at": 1100
+   },
+   {
+    "type": "textDelta",
+    "text": "Two hel",
+    "parentId": null
+   },
+   {
+    "type": "textDelta",
+    "text": "\n\nLooking",
+    "parentId": "h1"
+   },
+   {
+    "type": "textDelta",
+    "text": "pers sent",
+    "parentId": null
+   },
+   {
+    "type": "toolCall",
+    "id": "s1",
+    "name": "Grep",
+    "parentId": "h1",
+    "input": {
+     "pattern": "x"
+    }
+   },
+   {
+    "type": "thinkingDelta",
+    "text": "\n\nHmm",
+    "parentId": "h2"
+   },
+   {
+    "type": "toolResult",
+    "id": "s1",
+    "output": "found",
+    "isError": false,
+    "change": null
+   },
+   {
+    "type": "textDelta",
+    "text": "\n\nFound",
+    "parentId": "h1"
+   },
+   {
+    "type": "textDelta",
+    "text": "\n\nDone",
+    "parentId": "h1"
+   },
+   {
+    "type": "helperFinished",
+    "id": "h1",
+    "outcome": "completed",
+    "report": "It is here",
+    "at": 5000
+   },
+   {
+    "type": "helperFinished",
+    "id": "h2",
+    "outcome": "failed",
+    "report": "Broke",
+    "at": 6000
+   },
+   {
+    "type": "textDelta",
+    "text": ".",
+    "parentId": null
+   }
+  ],
+  "parts": [
+   {
+    "type": "tool",
+    "id": "h1",
+    "name": "Agent",
+    "parentId": null,
+    "input": {
+     "description": "Find it",
+     "prompt": "go"
+    },
+    "helper": {
+     "name": "Find it",
+     "kind": "Explore",
+     "startedAt": 1000,
+     "endedAt": 5000,
+     "outcome": "completed"
+    },
+    "output": "It is here",
+    "isError": false
+   },
+   {
+    "type": "tool",
+    "id": "h2",
+    "name": "Agent",
+    "parentId": null,
+    "input": {
+     "description": "Test it"
+    },
+    "helper": {
+     "name": "Test it",
+     "kind": null,
+     "startedAt": 1100,
+     "endedAt": 6000,
+     "outcome": "failed"
+    },
+    "output": "Broke",
+    "isError": true
+   },
+   {
+    "type": "text",
+    "text": "Two helpers sent."
+   },
+   {
+    "type": "text",
+    "text": "Looking",
+    "parentId": "h1"
+   },
+   {
+    "type": "tool",
+    "id": "s1",
+    "name": "Grep",
+    "parentId": "h1",
+    "input": {
+     "pattern": "x"
+    },
+    "output": "found",
+    "isError": false,
+    "change": null
+   },
+   {
+    "type": "thinking",
+    "text": "Hmm",
+    "parentId": "h2"
+   },
+   {
+    "type": "text",
+    "text": "Found\n\nDone",
+    "parentId": "h1"
+   }
+  ]
+ },
+ {
+  "name": "file changes are kept, blank text is not",
+  "events": [
+   {
+    "type": "textDelta",
+    "text": "\n\n",
+    "parentId": null
+   },
+   {
+    "type": "toolCall",
+    "id": "w",
+    "name": "Write",
+    "parentId": null,
+    "input": {}
+   },
+   {
+    "type": "toolResult",
+    "id": "w",
+    "output": "",
+    "isError": false,
+    "change": {
+     "path": "C:\\site\\index.html",
+     "created": true,
+     "hunks": [
+      {
+       "oldStart": 0,
+       "newStart": 1,
+       "lines": [
+        "+a",
+        "-b",
+        " c"
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "parts": [
+   {
+    "type": "tool",
+    "id": "w",
+    "name": "Write",
+    "parentId": null,
+    "input": {},
+    "output": "",
+    "isError": false,
+    "change": {
+     "path": "C:\\site\\index.html",
+     "created": true,
+     "hunks": [
+      {
+       "oldStart": 0,
+       "newStart": 1,
+       "lines": [
+        "+a",
+        "-b",
+        " c"
+       ]
+      }
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "name": "done and failed close the message",
+  "events": [
+   {
+    "type": "textDelta",
+    "text": "ok",
+    "parentId": null
+   },
+   {
+    "type": "done",
+    "summary": {
+     "stopped": false,
+     "durationMs": 1200,
+     "outputTokens": 42
+    }
+   }
+  ],
+  "parts": [
+   {
+    "type": "text",
+    "text": "ok"
+   }
+  ],
+  "summary": {
+   "stopped": false,
+   "durationMs": 1200,
+   "outputTokens": 42
+  }
+ }
+]

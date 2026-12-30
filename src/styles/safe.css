@@ -1,0 +1,171 @@
+/* What a style must never reach: drawn outside the app, so only this file and the app's own look apply. */
+
+.stage {
+  height: 100%;
+}
+
+/* Fixed and oversized things in a style from elsewhere stay inside this box, and are cut off at its edge. */
+.stage[data-fenced] {
+  contain: strict;
+  isolation: isolate;
+}
+
+#safe {
+  -webkit-app-region: no-drag;
+
+  > [popover] {
+    position: fixed;
+    inset: auto;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--fg);
+    overflow: visible;
+    pointer-events: none;
+    animation: none;
+
+    &::backdrop {
+      background: none;
+    }
+
+    > * {
+      pointer-events: auto;
+    }
+  }
+
+  > .safe-sheet {
+    inset: auto max(0.75rem, 50vw - 22rem) calc(0.75rem + env(safe-area-inset-bottom));
+    width: auto;
+    padding-top: 2.75rem;
+
+    > * {
+      border: 1px solid var(--line);
+    }
+  }
+
+  > .safe-screen {
+    display: flex;
+    inset: calc(2.75rem + env(safe-area-inset-top)) 0 0;
+    width: auto;
+    height: auto;
+    background: var(--bg);
+    pointer-events: auto;
+  }
+
+  > .way-out {
+    top: env(safe-area-inset-top);
+    left: 50%;
+    translate: -50%;
+    border: 1px solid var(--line);
+    border-top: 0;
+    border-radius: 0 0 0.875rem 0.875rem;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+
+    .handle {
+      display: block;
+      position: relative;
+      width: 3.25rem;
+      height: 0.5625rem;
+      padding: 0;
+      margin-inline: auto;
+
+      &::before {
+        content: "";
+        position: absolute;
+        inset: 0.125rem 0.75rem 0.1875rem;
+        border-radius: 1rem;
+        background: var(--faint);
+      }
+
+      &[data-waiting]::before {
+        background: var(--accent);
+        animation: breathe 1.4s ease-in-out infinite;
+      }
+    }
+
+    .handle[aria-expanded="true"] {
+      margin-block: 0.25rem;
+    }
+  }
+}
+
+/* The studio beside the app, or below it on a phone. */
+
+.studio {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: 26rem;
+  background: var(--bg);
+  color: var(--fg);
+  border-left: 1px solid var(--line);
+}
+
+.stage[data-studio] {
+  margin-right: 26rem;
+
+  [data-window] {
+    display: none;
+  }
+}
+
+@media (width < 60rem) {
+  .studio {
+    inset: auto 0 0;
+    width: 100%;
+    height: 58%;
+    border: 0;
+    border-radius: 1.5rem 1.5rem 0 0;
+    box-shadow: 0 -8px 32px rgb(0 0 0 / 0.35);
+  }
+
+  .studio[data-small] {
+    height: auto;
+  }
+
+  .stage[data-studio] {
+    height: calc(42% + 1rem);
+    margin: 0;
+  }
+
+  .stage[data-studio="small"] {
+    height: calc(100% - 3.5rem);
+  }
+}
+
+/* Miniatures in the list of styles are pictures: nothing in them is meant to be read or pressed. */
+.miniature {
+  container-type: inline-size;
+  display: flex;
+  overflow: hidden;
+  aspect-ratio: 16 / 10;
+  pointer-events: none;
+
+  > .side {
+    width: 27cqw;
+    flex: none;
+    padding: 3cqw 2.5cqw;
+  }
+
+  > .side.strip {
+    width: 9cqw;
+  }
+
+  > .main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    padding: 4cqw 5cqw 3.5cqw;
+  }
+
+  i {
+    display: block;
+    flex: none;
+    height: 1.7cqw;
+    border-radius: 1cqw;
+  }
+}

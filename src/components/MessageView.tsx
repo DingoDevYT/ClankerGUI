@@ -1,0 +1,104 @@
+import { Bot, ChevronRight, CircleAlert } from "lucide-react";
+import { memo, type ReactNode, useMemo } from "react";
+import { duration, findHelpers, type Helper } from "../lib/crew";
+import { openHelper } from "../lib/store";
+import type { Message, Part, ToolPart } from "../lib/types";
+import { Activity } from "./Activity";
+import { Attachment } from "./Attachment";
+import { Markdown } from "./Markdown";
+import { SetupLine } from "./SetupLine";
+import { Icon } from "./ui";
+
+function UserMessage({ message }: { message: Message }) {
+  const text = message.parts[0]?.type === "text" ? message.parts[0].text : "";
+  return (
+    <div data-part="yours" className="flex flex-col items-end gap-1.5">
+      <SetupLine message={message} />
+      {!!message.attachments?.length && (
+        <div className="flex max-w-[80%] flex-wrap justify-end gap-1.5">
+          {message.attachments.map((path) => (
+            <Attachment key={path} path={path} />
+          ))}
+        </div>
+      )}
+      {text && (
+        <div data-part="bubble" className="selectable max-w-[80%] rounded-[1.25rem] rounded-br-md bg-[var(--bubble,var(--surface))] px-4 py-2.5 text-[0.9375rem] wrap-anywhere whitespace-pre-wrap text-[color:var(--bubble-ink,var(--fg))]">{text}</div>
+      )}
+    </div>
+  );
+}
+
+function summaryText({ summary }: Message) {
+  if (!summary) return "Interrupted before it finished";
+  const { stopped, durationMs, outputTokens } = summary;
+  const tokens = outputTokens && `${outputTokens.toLocaleString()} tokens`;
+  return [stopped && "Stopped", durationMs && duration(durationMs), tokens].filter(Boolean).join(" · ");
+}
+
+function CrewRow({ helpers }: { helpers: Helper[] }) {
+  const back = helpers.filter((h) => h.endedAt).length;
+  const count = `${helpers.length} helper${helpers.length === 1 ? "" : "s"}`;
+  return (
+    <button
+      type="button"
+      onClick={() => openHelper(helpers.length === 1 ? helpers[0].id : null)}
+      className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[0.8125rem] text-muted transition-colors hover:bg-hover"
+    >
+      <Icon of={Bot} size={14} />
+      <span className="shrink-0">Sent {count}</span>
+      <span className="truncate text-faint">{back === helpers.length ? "all reported back" : `${back} reported back`}</span>
+      <span className="flex-1" />
+      <Icon of={ChevronRight} size={14} className="text-faint" />
+    </button>
+  );
+}
+
+const isHelper = (part: Part) => part.type === "tool" && !!part.helper;
+
+function AssistantMessage({ message, live, cwd, chatId }: Props) {
+  const helpers = useMemo(() => findHelpers(message.parts, chatId), [message.parts, chatId]);
+  const nested = message.parts.filter((p): p is ToolPart => p.type === "tool" && !!p.parentId);
+  const parts = message.parts.filter((p) => !p.parentId);
+  const blocks: ReactNode[] = [];
+  for (let i = 0; i < parts.length; ) {
+    const part = parts[i];
+    if (part.type === "text") {
+      const streaming = live && i === parts.length - 1;
+      blocks.push(<Markdown key={i} text={part.text} className={streaming ? "streaming" : ""} />);
+      i++;
+    } else if (isHelper(part)) {
+      const start = i;
+      while (i < parts.length && isHelper(parts[i])) i++;
+      const crew = new Set(parts.slice(start, i).map((p) => p.type === "tool" && p.id));
+      blocks.push(<CrewRow key={start} helpers={helpers.filter((h) => crew.has(h.id))} />);
+    } else {
+      const group: Part[] = [];
+      const start = i;
+      while (i < parts.length && parts[i].type !== "text" && !isHelper(parts[i])) group.push(parts[i++]);
+      blocks.push(<Activity key={start} parts={group} nested={nested} live={live && i === parts.length} cwd={cwd} />);
+    }
+  }
+  return (
+    <div data-part="reply" className="flex flex-col gap-3">
+      {blocks}
+      {message.error && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-2xl bg-surface px-4 py-3">
+          <Icon of={CircleAlert} className="mt-0.5 text-danger" />
+          <span className="selectable wrap-anywhere whitespace-pre-wrap">{message.error}</span>
+        </div>
+      )}
+      {!live && !message.error && <div data-part="summary" className="text-xs text-faint tabular-nums">{summaryText(message)}</div>}
+    </div>
+  );
+}
+
+interface Props {
+  message: Message;
+  live: boolean;
+  cwd: string | null;
+  chatId: string;
+}
+
+export const MessageView = memo((props: Props) =>
+  props.message.role === "user" ? <UserMessage message={props.message} /> : <AssistantMessage {...props} />,
+);

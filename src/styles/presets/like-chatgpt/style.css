@@ -1,0 +1,42 @@
+[data-part="question"] {
+  font-size: 1.75rem;
+  font-weight: 500;
+}
+
+[data-part="bubble"] {
+  border-radius: 1.375rem;
+  max-width: 70%;
+}
+
+[data-part="message-box"] {
+  --shadow: 0 4px 12px rgb(0 0 0 / 0.06);
+}
+
+[data-theme="light"] [data-part="message-box"] {
+  border: 1px solid var(--line);
+}
+
+:is([data-part="send"], [data-part="stop"]) {
+  border-radius: 50%;
+}
+
+[data-part="chat-title"] {
+  font-weight: 400;
+  color: var(--fg);
+}
+
+[data-part="title"] {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* Without an accent colour of its own, a waiting chat would be the loudest thing on the page. */
+[data-part="needs-you"] {
+  border: 1px solid var(--line);
+  background: var(--bubble);
+  color: var(--bubble-ink);
+}
+
+[data-part="code"] {
+  background: var(--sidebar);
+}

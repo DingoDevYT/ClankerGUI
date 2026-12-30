@@ -1,0 +1,21 @@
+<style>
+  body { display: flex; gap: 2ch; align-items: center; height: 26px; font: 12px var(--font-code); color: var(--muted); white-space: nowrap; }
+  b { font-weight: 600; color: var(--accent-text); }
+  time { margin-left: auto; }
+</style>
+<span id="chats"></span><span id="usage"></span><time></time>
+<script>
+  const say = (id, count, word) => {
+    const number = document.createElement("b");
+    number.textContent = count;
+    document.getElementById(id).replaceChildren(number, ` ${word}`);
+  };
+  const tick = () => (document.querySelector("time").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  tick();
+  setInterval(tick, 5000);
+  clanker.on("chats", ({ chats, usage }) => {
+    say("chats", chats.filter((c) => c.running).length, "running");
+    const week = usage.find((u) => u.window === "week") ?? usage[0];
+    if (week) say("usage", `${Math.round(week.percent)}%`, `of the ${week.window} used`);
+  });
+</script>

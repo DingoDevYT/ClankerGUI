@@ -1,0 +1,63 @@
+<resources>
+    <string name="app_name">ClankerGUI</string>
+
+    <string name="pair_title">Hi, I\'m Clank</string>
+    <string name="pair">Let\'s connect this phone to your PC. Open ClankerGUI there, go to Settings, then Phone, switch it on and choose Pair a phone.</string>
+    <string name="refused_title">Let\'s pair again</string>
+    <string name="refused">Your PC doesn\'t know this phone any more. In ClankerGUI on the PC, go to Settings, then Phone, and choose Pair a phone.</string>
+    <string name="scan">Scan the code</string>
+    <string name="paste">Paste a link instead</string>
+    <string name="pairing_title">One moment</string>
+    <string name="pairing">Saying hello to your PC.</string>
+    <string name="not_a_link">That isn\'t a pairing link. Copy it again from Settings, then Phone, on your PC.</string>
+    <string name="old_code">That code no longer works. Choose New code on your PC and scan it.</string>
+    <string name="no_scanner">The scanner couldn\'t start. Copy the link on your PC, send it to this phone and paste it here.</string>
+
+    <string name="offline_title">This phone is offline</string>
+    <string name="offline">Connect to Wi-Fi or mobile data and I\'ll carry on by myself.</string>
+    <string name="tailscale_off_title">Tailscale is off</string>
+    <string name="tailscale_off">It\'s my private road to your PC. Turn it on and I\'ll take it from there.</string>
+    <string name="open_tailscale">Open Tailscale</string>
+    <string name="get_tailscale">Get Tailscale</string>
+    <string name="not_running_title">Your PC is up, but ClankerGUI isn\'t</string>
+    <string name="not_running">Open it on the PC and check that it is switched on in Settings, then Phone. I\'ll keep trying.</string>
+    <string name="no_answer_title">I can\'t reach your PC</string>
+    <string name="no_answer">It\'s probably asleep, or ClankerGUI is closed. I\'ll keep trying.</string>
+    <string name="stranger_title">That isn\'t ClankerGUI</string>
+    <string name="stranger">Something else answered at your PC\'s address. If the address has changed, pair again.</string>
+    <string name="pair_again">Pair again</string>
+    <string name="old_webview_title">One update first</string>
+    <string name="old_webview">Android System WebView on this phone is too old to show ClankerGUI.</string>
+    <string name="update">Update it</string>
+
+    <string name="phone_shortcut">Alerts and pairing</string>
+    <string name="phone_title">On this phone</string>
+    <string name="phone">Paired with %1$s</string>
+    <string name="alerts">Alerts in the background</string>
+    <string name="unlimited">Don\'t let Android pause alerts</string>
+    <string name="other_pc">Pair with another PC</string>
+    <string name="done">Done</string>
+
+    <string name="channel_link">Connection</string>
+    <string name="channel_asks">Needs you</string>
+    <string name="channel_ends">Finished or failed</string>
+    <string name="link_searching">Looking for your PC</string>
+    <string name="link_offline">This phone is offline</string>
+    <string name="link_tailscale_off">Tailscale is off, so alerts are paused</string>
+    <string name="link_quiet">Connected to your PC</string>
+    <plurals name="link_working">
+        <item quantity="one">Connected to your PC, %d chat working</item>
+        <item quantity="other">Connected to your PC, %d chats working</item>
+    </plurals>
+    <string name="alerts_off">Turn off alerts</string>
+    <string name="needs_you">A chat needs you</string>
+    <string name="allow_once">Allow once</string>
+    <string name="say_no">Say no</string>
+    <string name="sending">Sending your answer</string>
+    <string name="see_chat">Open the chat to see it.</string>
+    <string name="see_rest">Open the chat to see the rest.</string>
+    <string name="chat_ended">A chat has stopped working</string>
+    <string name="finished">Finished</string>
+    <string name="failed">Something went wrong</string>
+    <string name="gone">No longer working. Open it to see how it went.</string>
+</resources>

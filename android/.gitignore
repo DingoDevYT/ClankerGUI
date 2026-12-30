@@ -1,0 +1,7 @@
+.gradle
+.kotlin
+build
+local.properties
+release.jks
+keystore.properties
+ClankerGUI.apk

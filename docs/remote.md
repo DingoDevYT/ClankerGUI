@@ -1,0 +1,62 @@
+# One backend, many screens
+
+The desktop window and any paired phone are equal clients of the Rust backend. The backend owns every chat: it applies events, saves, queues and runs turns. Clients draw what they are told. The exact shapes are in `src/lib/types.ts`; `fixtures/events.json` pins how events change a message, and both the TypeScript and the Rust reducers are tested against it.
+
+## Commands
+
+Same names and camelCase arguments everywhere. The desktop calls them with Tauri `invoke`. Phones send `{"id", "method", "params"}` over the WebSocket and get `{"id", "result"}` or `{"id", "error"}` back.
+
+| Command | Arguments | Returns | Phone |
+| --- | --- | --- | --- |
+| `connect` | desktop: `events: Channel<ServerEvent>` | `Snapshot` | sent by the server after sign-in |
+| `provider_status` | `provider` | `ProviderStatus` | yes |
+| `provider_catalog` | `provider, cwd` | `Catalog` | yes |
+| `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it | yes |
+| `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running | yes |
+| `remove_queued` | `conversationId, itemId` | nothing | yes |
+| `stop_message` | `conversationId` | nothing | yes |
+| `answer_permission` | `conversationId, requestId, decision, message: string or null` | nothing | yes |
+| `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
+| `rename_conversation` | `id, title` | nothing | yes |
+| `delete_conversation` | `id` | nothing | yes |
+| `save_settings` | `settings` | nothing | theme, model, mode, pace, `loadouts` and `recentSkills` only |
+| `save_image` | raw bytes on desktop, `{ data }` in base64 on phones | path | yes |
+| `image_data` | `path` | data URL or null | files attached in a chat only |
+| `read_text_file` | `path` | text | files changed in a chat only |
+| `set_preview` | `html` | URL to put in the frame | yes |
+| `styles` | `action: { do, … }`; the actions are listed in `src-tauri/src/styles.rs` | depends on the action | yes, but saving to a file happens on the PC |
+| `set_remote_control` | `conversationId, enabled` | address or null; starts the chat's process if needed | no |
+| `follow_remote_setting` | | nothing; puts the five latest chats in the Claude app, or takes all out | no |
+| `usage` | | `UsageWindow[]` | yes |
+| `overnight_start` | `plan: OvernightPlan` | nothing | yes |
+| `overnight_end` | `report: boolean` | nothing; also used in the morning once it is over | yes |
+| `morning_reports` | | `MorningReport[]`, newest first | yes |
+| `remote_status` | | `RemoteStatus` | no |
+| `remote_enable` | `enabled, address: string or null` | `RemoteStatus` | no |
+| `remote_pair` | | `Pairing` | no |
+| `remote_revoke` | `id` | `RemoteStatus` | no |
+| `update_check` | | the newer version in the repo, or null | no |
+| `update_install` | | nothing; the app closes, updates and opens again | no |
+
+## Control from anywhere
+
+Two independent ways:
+
+1. **Claude's Remote Control** (the main one). With `settings.remoteControl` on, or per chat, the CLI process gets the control request `{"subtype": "remote_control", "enabled": true, "name": <title>}` and answers with a claude.ai address. The chat then appears in the Claude phone app and on claude.ai/code, through Anthropic's servers. Checked with CLI 2.1.335; the request is used by the official SDK but is not in its public docs, so treat a refusal as "not available" and say so.
+2. **The phone link below**: ClankerGUI's own interface on a phone, over a home network or Tailscale.
+
+A turn can therefore start without us: a message sent from the Claude app, or a background task finishing. The provider reports those as outside turns, and the hub shows them like any other.
+
+## Phone link
+
+- Off until switched on in Settings. Listens on one chosen address, port 7717, never on all of them.
+- Tailscale addresses (100.64.0.0/10) come first: they are encrypted and work away from home. A LAN address is plain HTTP, so it is for a trusted home network.
+- `GET /` serves the built web app. `POST /pair {code, name}` returns `{token}`. `GET /ws` is the socket: the first message must be `{"token"}` within five seconds, and the reply is `{"snapshot"}` or a close with code 4401.
+- After that the server sends `{"event": ServerEvent}`, without `raw` events, which would be most of the traffic. It also sends `{"ping": true}` every 20 seconds; a client that hears nothing for 45 reconnects.
+- No valid sign-in within five seconds closes with 4408, which means try again. Only 4401 means the token is dead.
+- The phone app's background service signs in with `{"token", "alerts": true}`. That socket gets the snapshot, chats, queues, the start and end of turns and permission events, and nothing else. It does not count as somewhere to return a draft. While it runs, the page inside the app closes its own socket whenever it is hidden.
+- `#chat=<id>` in the address opens that chat; tapping an alert in the phone app leads there.
+- `GET /health` answers `{"app": "clankergui"}` without signing in.
+- Pairing codes are 128-bit, single use, last five minutes and die after ten wrong tries. Device tokens are 256-bit; only their SHA-256 is stored. Revoking a device drops its socket at once.
+- The `Host` header must be the served address, and `Origin` must match it, so other web pages cannot reach it.
+- A phone can never set `claudePath`, pick `bypassPermissions`, open a folder no chat has used, or manage phone access. It also cannot start a chat, or save a loadout, whose commands run without asking, or change a chat's setup after it has started.

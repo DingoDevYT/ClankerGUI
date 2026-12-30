@@ -1,0 +1,344 @@
+export interface Choice {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface Catalog {
+  models: Choice[];
+  commands: Choice[];
+  /** Connected tool servers, such as Blender or Roblox Studio. */
+  tools: Choice[];
+}
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  available: boolean;
+  modes: Choice[];
+}
+
+export interface ProviderStatus {
+  ready: boolean;
+  version: string | null;
+  path: string | null;
+  message: string | null;
+}
+
+export interface Hunk {
+  oldStart: number;
+  newStart: number;
+  lines: string[];
+}
+
+export interface FileChange {
+  path: string;
+  created: boolean;
+  hunks: Hunk[];
+}
+
+export interface TurnSummary {
+  stopped: boolean;
+  durationMs: number | null;
+  outputTokens: number | null;
+}
+
+export type ToolInput = Record<string, unknown>;
+
+export interface PermissionRequest {
+  id: string;
+  toolId: string | null;
+  tool: string;
+  input: ToolInput;
+  reason: string | null;
+  alwaysLabel: string | null;
+}
+
+export type Decision = "allow" | "always" | "deny";
+
+export type ProviderEvent =
+  | { type: "session"; sessionId: string }
+  | { type: "status"; text: string | null }
+  | { type: "modeChanged"; mode: string }
+  | { type: "textDelta"; text: string; parentId: string | null }
+  | { type: "thinkingDelta"; text: string; parentId: string | null }
+  | { type: "helperStarted"; id: string; name: string; kind: string | null; at: number }
+  | { type: "helperFinished"; id: string; outcome: HelperOutcome; report: string; at: number }
+  | { type: "toolCall"; id: string; name: string; parentId: string | null; input: ToolInput | null }
+  | { type: "toolResult"; id: string; output: string; isError: boolean; change: FileChange | null }
+  | ({ type: "permissionRequest" } & PermissionRequest)
+  | { type: "permissionClosed"; id: string }
+  | { type: "raw"; stream: "stdout" | "stderr"; line: string }
+  | { type: "done"; summary: TurnSummary }
+  | { type: "failed"; message: string };
+
+export type HelperOutcome = "completed" | "failed" | "stopped";
+
+/** A sub-agent. It lives on the tool call that started it. */
+export interface HelperInfo {
+  name: string;
+  kind: string | null;
+  /** Milliseconds since 1970. */
+  startedAt: number;
+  endedAt: number | null;
+  outcome: HelperOutcome | null;
+}
+
+export interface ToolPart {
+  type: "tool";
+  id: string;
+  name: string;
+  parentId: string | null;
+  input: ToolInput | null;
+  output?: string;
+  isError?: boolean;
+  change?: FileChange | null;
+  helper?: HelperInfo;
+}
+
+export interface TextPart {
+  type: "text" | "thinking";
+  text: string;
+  /** The helper that wrote this; missing on the main reply. */
+  parentId?: string;
+}
+
+export type Part = TextPart | ToolPart;
+
+export interface Message {
+  id: string;
+  role: "user" | "assistant";
+  parts: Part[];
+  attachments?: string[];
+  /** What the setup screen had Claude told along with the first message. */
+  setup?: string;
+  summary?: TurnSummary;
+  error?: string;
+}
+
+export interface ConversationMeta {
+  id: string;
+  title: string;
+  provider: string;
+  model: string;
+  mode: string;
+  pace: PaceId;
+  /** Null when the setup screen was skipped. */
+  setup: ChatSetup | null;
+  cwd: string | null;
+  sessionId: string | null;
+  updatedAt: number;
+}
+
+export interface Conversation extends ConversationMeta {
+  messages: Message[];
+}
+
+/** What `get_conversation` returns: `seq` is the last batch already applied to it. */
+export type FetchedConversation = Conversation & { seq: number };
+
+export type PaceId = "blitz" | "balanced" | "quiet";
+
+/** How hard a chat may push, both in what Claude is told and in what Windows allows. */
+export interface Pace {
+  /** Added to Claude's instructions. */
+  prompt: string;
+  /** The most of the whole PC's processor and memory this chat may use, in percent. */
+  cpu: number;
+  memory: number;
+}
+
+export type Leave = "no" | "ask" | "yes";
+
+/** What the setup screen decides for a chat. Limits are enforced by the CLI and Windows, not just asked for. */
+export interface ChatSetup {
+  job: "fix" | "game" | "app" | "write" | "research" | "video" | null;
+  goal: string;
+  /** Files and folders to read first. */
+  files: string[];
+  note: string;
+  /** Slash command names, as in Catalog.commands. */
+  skills: string[];
+  /** Connected tool servers this chat may use; null leaves them all on. */
+  tools: string[] | null;
+  can: { edit: Leave; run: Leave; web: Leave; publish: Leave };
+  /** Overrides the pace's processor share for this chat, in percent. */
+  cpu: number | null;
+}
+
+/** Saved choices that start a chat in one tap. */
+export interface Loadout {
+  id: string;
+  name: string;
+  cwd: string | null;
+  pace: PaceId;
+  setup: ChatSetup;
+}
+
+export type Theme = "dark" | "light" | "system";
+
+export interface Settings {
+  theme: Theme;
+  /** What the app calls you. */
+  name: string;
+  claudePath: string | null;
+  defaultCwd: string | null;
+  provider: string;
+  model: string;
+  mode: string;
+  pace: PaceId;
+  /** Make every chat controllable from the Claude app, through Claude's own Remote Control. */
+  remoteControl: boolean;
+  /** Your own standing instructions, added to every chat. */
+  housePrompt: string;
+  paces: Record<PaceId, Pace>;
+  /** The most all chats together may use of the processor, in percent. */
+  totalCpu: number;
+  loadouts: Loadout[];
+  /** Skills picked on the setup screen, latest first. */
+  recentSkills?: string[];
+  /** The look of the app, and of projects that have their own, by folder in lower case. See src/styles. */
+  style: string;
+  projectStyles: Record<string, string>;
+  /** What add-ons may do, by style and file. An ability the owner turned down starts with "-". */
+  styleGrants: Record<string, Record<string, string[]>>;
+  /** Goes up when a style in use changes, so every screen loads it again. */
+  styleRevision: number;
+}
+
+export interface Draft {
+  text: string;
+  attachments: string[];
+}
+
+export interface QueuedMessage extends Draft {
+  id: string;
+}
+
+export interface RunState {
+  startedAt: number;
+  status: string | null;
+  permissions: PermissionRequest[];
+}
+
+export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "mode" | "pace" | "setup" | "cwd">;
+
+/** Everything a client needs to draw its first screen. */
+export interface Snapshot {
+  /** Identifies this connection, so queued messages can come back to where they were typed. */
+  client: string;
+  /** True for phones and browsers, which get a smaller set of commands. */
+  remote: boolean;
+  settings: Settings;
+  providers: ProviderInfo[];
+  chats: ConversationMeta[];
+  runs: Record<string, RunState>;
+  queues: Record<string, QueuedMessage[]>;
+  overnight: OvernightState | null;
+  /** Chats that can be controlled from the Claude app right now, with their claude.ai address. */
+  remoteLinks: Record<string, string>;
+  /** Physical memory in the PC, in bytes. */
+  totalMemory: number;
+}
+
+/** One of the plan's usage limits, as the provider reports it. */
+export interface UsageWindow {
+  id: "five_hour" | "seven_day";
+  percent: number;
+  resetsAt: number | null;
+}
+
+export interface OvernightPlan {
+  chats: string[];
+  /** Stop once this window reaches this percent; null for no usage limit. */
+  usageLimit: { window: UsageWindow["id"]; percent: number } | null;
+  /** Stop at this time (ms since 1970); null for no time limit. At least one limit is required. */
+  stopAt: number | null;
+  /** Anything the owner wants every chat to know. */
+  note: string;
+  /** Nobody is awake to approve things: turn requests down and carry on, or wait for the morning. */
+  whenAsked: "skip" | "wait";
+  pace: PaceId;
+}
+
+export type OvernightChatState = "working" | "finished" | "waiting" | "paused" | "stopped" | "failed";
+
+export interface OvernightState {
+  plan: OvernightPlan;
+  startedAt: number;
+  /** "wrappingUp" gives chats a few minutes to leave things tidy before they are stopped. */
+  phase: "running" | "wrappingUp" | "over";
+  endedAt: number | null;
+  reason: "time" | "usage" | "finished" | "owner" | null;
+  usage: UsageWindow[];
+  usageAtStart: UsageWindow[];
+  chats: Record<string, OvernightChatState>;
+}
+
+export interface MorningReport {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  reason: NonNullable<OvernightState["reason"]>;
+  usageAtStart: UsageWindow[];
+  usageAtEnd: UsageWindow[];
+  chats: MorningReportChat[];
+}
+
+export interface MorningReportChat {
+  chatId: string;
+  title: string;
+  state: OvernightChatState;
+  /** Null while its summary is still being written. */
+  summary: { headline: string; done: string[]; problems: string[]; needsYou: string[] } | null;
+  filesChanged: number;
+}
+
+/** Sent to every connected client, in order. */
+export type ServerEvent =
+  | { type: "chat"; meta: ConversationMeta }
+  | { type: "chatDeleted"; id: string }
+  /** `user` is null when nobody sent anything, such as when a background task wakes Claude up. */
+  | { type: "turnStarted"; meta: ConversationMeta; user: Message | null; reply: Message; run: RunState }
+  /** `seq` counts batches across all chats, so a freshly fetched chat knows which it already holds. */
+  | { type: "turnEvents"; id: string; seq: number; events: ProviderEvent[] }
+  | { type: "turnEnded"; meta: ConversationMeta; reply: Message }
+  | { type: "queue"; id: string; items: QueuedMessage[] }
+  | { type: "queueReturned"; id: string; client: string; draft: Draft }
+  | { type: "settings"; settings: Settings }
+  | { type: "remoteLink"; id: string; url: string | null }
+  | { type: "overnight"; state: OvernightState | null }
+  | { type: "report"; report: MorningReport };
+
+export interface SendRequest {
+  /** Made by the client, so it can show a new chat straight away. */
+  conversationId: string;
+  draft: Draft;
+  /** Used only when this message starts a new chat. */
+  options: ChatOptions;
+}
+
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  pairedAt: number;
+  lastSeenAt: number | null;
+  connected: boolean;
+}
+
+export interface RemoteStatus {
+  enabled: boolean;
+  /** Why it could not start, if it could not. */
+  problem: string | null;
+  /** Addresses a phone could use, best first. */
+  addresses: { address: string; kind: "tailscale" | "lan" }[];
+  /** The one being served, such as http://192.168.1.20:7717. */
+  url: string | null;
+  devices: RemoteDevice[];
+}
+
+export interface Pairing {
+  /** Goes in the QR code. The secret is after the #, which browsers never send. */
+  url: string;
+  expiresAt: number;
+}

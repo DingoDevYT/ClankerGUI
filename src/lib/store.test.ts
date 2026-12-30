@@ -1,0 +1,247 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import { type Handlers, transport } from "./transport.ts";
+import type { ConversationMeta, FetchedConversation, Message, ProviderEvent, RunState, Snapshot } from "./types.ts";
+
+let hashChanged!: () => void;
+Object.assign(globalThis, {
+  addEventListener: (_: string, listener: () => void) => (hashChanged = listener),
+  location: { hash: "", pathname: "/" },
+  history: { replaceState: () => (location.hash = "") },
+  matchMedia: () => new EventTarget(),
+  dispatchEvent: () => true,
+  localStorage: { getItem: () => null, setItem() {} },
+  document: { documentElement: { dataset: {} }, hasFocus: () => true },
+});
+
+interface Call {
+  method: string;
+  params: any;
+  resolve: (result?: unknown) => void;
+  reject: (error: string) => void;
+}
+let calls: Call[] = [];
+let server!: Handlers;
+Object.assign(transport, {
+  call: (method: string, params: unknown) =>
+    new Promise((resolve, reject) => calls.push({ method, params, resolve, reject })),
+  connect: async (handlers: Handlers) => {
+    server = handlers;
+  },
+});
+
+const store = await import("./store.ts");
+const { useApp } = store;
+const get = useApp.getState;
+await store.start();
+
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+const sent = (method: string) => calls.filter((c) => c.method === method);
+const answer = async (method: string, result?: unknown) => {
+  sent(method).at(-1)!.resolve(result);
+  await settle();
+};
+
+const meta = (id: string, patch: Partial<ConversationMeta> = {}): ConversationMeta => ({
+  id,
+  title: id,
+  provider: "p",
+  model: "m",
+  mode: "manual",
+  pace: "balanced",
+  setup: null,
+  cwd: null,
+  sessionId: null,
+  updatedAt: 1,
+  ...patch,
+});
+const text = (value: string): ProviderEvent => ({ type: "textDelta", text: value, parentId: null });
+const user = (id: string): Message => ({ id, role: "user", parts: [{ type: "text", text: "hi" }] });
+const reply = (id: string, value = ""): Message => ({
+  id,
+  role: "assistant",
+  parts: value ? [{ type: "text", text: value }] : [],
+});
+const chat = (id: string, seq: number, ...messages: Message[]): FetchedConversation => ({ ...meta(id), seq, messages });
+const run: RunState = { startedAt: 1, status: null, permissions: [] };
+const snapshot = (patch: Partial<Snapshot> = {}): Snapshot => ({
+  client: "me",
+  remote: true,
+  settings: useApp.getInitialState().settings,
+  providers: [],
+  chats: [],
+  runs: {},
+  queues: {},
+  overnight: null,
+  remoteLinks: {},
+  totalMemory: 0,
+  ...patch,
+});
+const said = (id: string) => get().open[id].messages.map((m) => m.parts.map((p) => (p.type === "tool" ? p.id : p.text)).join("|"));
+
+const openIdle = async (id: string) => {
+  server.snapshot(snapshot({ chats: [meta(id)] }));
+  const opened = store.openChat(id);
+  await answer("get_conversation", chat(id, 0));
+  await opened;
+};
+
+beforeEach(async () => {
+  // As a dropped link does, so no fetch is left hanging for the next test.
+  for (const { reject } of calls) reject("Over.");
+  await settle();
+  useApp.setState(useApp.getInitialState(), true);
+  calls = [];
+});
+
+test("a new chat shows at once, then takes the real messages and streams", async () => {
+  server.snapshot(snapshot());
+  store.editDraft({ text: " Build it \nplease" });
+  store.submitDraft();
+  const id = get().activeId!;
+  assert.match(id, /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+  assert.deepEqual(said(id), ["Build it \nplease"]);
+  assert.equal(store.activeDraft(get()).text, "");
+  const { request } = sent("send_message")[0].params;
+  assert.deepEqual([request.conversationId, request.draft.text, request.options.pace], [id, "Build it \nplease", "balanced"]);
+
+  server.event({ type: "turnStarted", meta: meta(id, { title: "Build it" }), user: user("u"), reply: reply("r"), run });
+  assert.deepEqual(said(id), ["hi", ""]);
+  assert.equal(store.activeRun(get()), run);
+  assert.equal(get().chats[0].title, "Build it");
+
+  const request1: ProviderEvent = { type: "permissionRequest", id: "p", toolId: null, tool: "Bash", input: {}, reason: null, alwaysLabel: null };
+  server.event({ type: "turnEvents", id, seq: 1, events: [text("One"), { type: "status", text: "Busy" }, request1] });
+  server.event({ type: "turnEvents", id, seq: 2, events: [text(" two"), { type: "raw", stream: "stdout", line: "x" }, { type: "modeChanged", mode: "plan" }] });
+  assert.deepEqual(said(id), ["hi", "One two"]);
+  assert.deepEqual([get().runs[id].status, get().runs[id].permissions.length], ["Busy", 1]);
+  assert.equal(get().raw[id][0].line, "x");
+  assert.equal(store.chatOptions(get()).mode, "plan");
+  server.event({ type: "turnEvents", id, seq: 3, events: [{ type: "permissionClosed", id: "p" }] });
+  assert.equal(get().runs[id].permissions.length, 0);
+
+  server.event({ type: "turnEnded", meta: meta(id, { title: "Done", updatedAt: 9 }), reply: reply("r", "Final") });
+  assert.deepEqual(said(id), ["hi", "Final"]);
+  assert.equal(get().runs[id], undefined);
+  assert.equal(get().unread[id], false);
+  assert.equal(get().open[id].title, "Done");
+});
+
+test("raw output keeps its last 1500 lines", () => {
+  server.snapshot(snapshot({ chats: [meta("a")], runs: { a: run } }));
+  const events = Array.from({ length: 1600 }, (_, i): ProviderEvent => ({ type: "raw", stream: "stdout", line: `${i}` }));
+  server.event({ type: "turnEvents", id: "a", seq: 1, events });
+  assert.deepEqual([get().raw.a.length, get().raw.a[0].line], [1500, "100"]);
+});
+
+test("a send that fails gives the text back", async () => {
+  server.snapshot(snapshot());
+  store.editDraft({ text: "first", attachments: ["a.png"] });
+  store.submitDraft();
+  store.editDraft({ text: "" });
+  sent("send_message")[0].reject("No.");
+  await settle();
+  assert.deepEqual([get().activeId, get().open, get().problem], [null, {}, "No."]);
+  assert.deepEqual(store.activeDraft(get()), { text: "first", attachments: ["a.png"] });
+
+  await openIdle("a");
+  store.editDraft({ text: "second" });
+  store.submitDraft();
+  assert.deepEqual(said("a"), ["second"]);
+  store.editDraft({ text: "typed since" });
+  sent("send_message")[1].reject("No.");
+  await settle();
+  assert.deepEqual(said("a"), []);
+  assert.equal(store.activeDraft(get()).text, "second\n\ntyped since");
+});
+
+test("a running chat nobody opened is fetched, and what the copy holds is not applied twice", async () => {
+  server.snapshot(snapshot({ chats: [meta("a")], runs: { a: run } }));
+  server.event({ type: "turnEvents", id: "a", seq: 4, events: [text("two ")] });
+  server.event({ type: "turnEvents", id: "a", seq: 5, events: [text("three ")] });
+  server.event({ type: "chat", meta: meta("a", { title: "Renamed" }) });
+  await answer("get_conversation", chat("a", 4, user("u"), reply("r", "one two ")));
+  assert.deepEqual(said("a"), ["hi", "one two three "]);
+  assert.equal(get().open.a.title, "Renamed");
+  // On the desktop, events can also turn up after a copy that already holds them.
+  server.event({ type: "turnEvents", id: "a", seq: 4, events: [text("two ")] });
+  server.event({ type: "turnEvents", id: "a", seq: 6, events: [text("four")] });
+  assert.deepEqual(said("a"), ["hi", "one two three four"]);
+});
+
+test("a turn that starts and ends during the fetch comes out whole, whichever moment the copy is from", async () => {
+  const done = reply("r", "All of it");
+  for (const copy of [chat("a", 0), chat("a", 1, user("u"), reply("r", "All")), chat("a", 2, user("u"), done)]) {
+    server.snapshot(snapshot({ chats: [meta("a")] }));
+    server.event({ type: "turnStarted", meta: meta("a"), user: user("u"), reply: reply("r"), run });
+    server.event({ type: "turnEvents", id: "a", seq: 1, events: [text("All")] });
+    server.event({ type: "turnEvents", id: "a", seq: 2, events: [text(" of")] });
+    server.event({ type: "turnEnded", meta: meta("a"), reply: done });
+    await answer("get_conversation", copy);
+    assert.deepEqual(said("a"), ["hi", "All of it"]);
+    assert.equal(get().unread.a, true);
+  }
+});
+
+test("queued messages come back only to the device they were typed on", async () => {
+  await openIdle("a");
+  store.editDraft({ text: "typing" });
+  const draft = { text: "queued", attachments: ["a.png"] };
+  server.event({ type: "queue", id: "a", items: [{ id: "q", ...draft }] });
+  assert.equal(store.activeQueue(get())[0].id, "q");
+  store.removeQueued("q");
+  assert.deepEqual(sent("remove_queued")[0].params, { conversationId: "a", itemId: "q" });
+  server.event({ type: "queueReturned", id: "a", client: "other", draft });
+  assert.equal(store.activeDraft(get()).text, "typing");
+  server.event({ type: "queueReturned", id: "a", client: "me", draft });
+  assert.deepEqual(store.activeDraft(get()), { text: "queued\n\ntyping", attachments: ["a.png"] });
+});
+
+test("a reconnect fetches the open chat again and catches up on what was missed", async () => {
+  await openIdle("a");
+  useApp.setState({ runs: { b: run } });
+  server.snapshot(snapshot({ client: "me again", chats: [meta("a"), meta("b")] }));
+  assert.equal(get().activeId, "a");
+  assert.equal(get().unread.b, true);
+  await answer("get_conversation", chat("a", 7, user("u"), reply("r", "Missed")));
+  assert.deepEqual(said("a"), ["hi", "Missed"]);
+  server.snapshot(snapshot({ chats: [meta("b")] }));
+  assert.deepEqual([get().activeId, get().open], [null, {}]);
+});
+
+test("options are kept per chat and remembered, except bypass", async () => {
+  await openIdle("a");
+  store.setOptions({ mode: "bypassPermissions", pace: "blitz" });
+  assert.deepEqual(sent("set_chat_options")[0].params.options, { provider: "p", model: "m", mode: "bypassPermissions", pace: "blitz", setup: null, cwd: null });
+  assert.deepEqual([get().settings.mode, get().settings.pace], ["manual", "blitz"]);
+  sent("set_chat_options")[0].reject("Not from a phone.");
+  await settle();
+  assert.equal(store.chatOptions(get()).mode, "manual");
+  store.newChat();
+  assert.equal(get().fresh.pace, "blitz");
+});
+
+test("losing access forgets the chats", async () => {
+  await openIdle("a");
+  server.link("unpaired");
+  assert.deepEqual([get().link, get().ready, get().chats, get().open], ["unpaired", false, [], {}]);
+});
+
+test("an alert on the phone opens its chat, before or after the app has loaded", async () => {
+  location.hash = "#chat=b";
+  hashChanged();
+  assert.equal(calls.length, 0);
+  server.snapshot(snapshot({ chats: [meta("a"), meta("b")] }));
+  await answer("get_conversation", chat("b", 0));
+  assert.deepEqual([get().activeId, location.hash], ["b", ""]);
+
+  location.hash = "#chat=a";
+  hashChanged();
+  await answer("get_conversation", chat("a", 0));
+  assert.equal(get().activeId, "a");
+
+  location.hash = "#chat=deleted";
+  hashChanged();
+  await settle();
+  assert.deepEqual([get().activeId, location.hash], ["a", ""]);
+});

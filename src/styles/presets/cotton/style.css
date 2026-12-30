@@ -1,0 +1,28 @@
+[data-part="question"] {
+  font-weight: 800;
+}
+
+[data-part="message-box"] {
+  --shadow: 0 10px 34px rgb(96 60 120 / 0.16);
+}
+
+[data-part="bubble"] {
+  border-bottom-right-radius: 0.5rem;
+}
+
+[data-part="answer"] {
+  border-bottom-left-radius: 0.5rem;
+}
+
+[data-part="workshop"] {
+  background: linear-gradient(#f4dff0, #ffe7da);
+}
+
+[data-theme="dark"] [data-part="workshop"] {
+  background: linear-gradient(#3d3154, #583b4d);
+}
+
+/* The projects keep their colours, but closer to the ink. */
+[data-theme="light"] [data-part="project-name"] {
+  --name-mix: 25%;
+}

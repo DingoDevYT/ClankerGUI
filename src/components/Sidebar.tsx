@@ -1,0 +1,201 @@
+import { ChevronRight, Ellipsis, PanelLeft, Pencil, Plus, Settings, Smartphone, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { fileName, stylesFolder } from "../lib/conversation";
+import { chatLook, countHelpers, projectColor, tintFor } from "../lib/crew";
+import { deleteChat, goHome, newChat, openChat, openHelper, renameChat, setRemoteControl, useApp } from "../lib/store";
+import type { ConversationMeta } from "../lib/types";
+import { useLayout } from "../styles/runtime";
+import { ClankFace, Mascot } from "./Mascot";
+import { OvernightButton } from "./OvernightBar";
+import { ModelPicker } from "./Pickers";
+import { openProjectMenu, ProjectStyleMenu } from "./StylePicker";
+import { StyleSlot } from "./StyleSlot";
+import { Icon, IconButton, Menu, MenuItem } from "./ui";
+
+const SHOWN = 6;
+
+function ChatRow({ chat }: { chat: ConversationMeta }) {
+  const active = useApp((s) => s.activeId === chat.id);
+  const look = useApp(useShallow((s) => chatLook(s, chat.id)));
+  const running = useApp((s) => !!s.runs[chat.id]);
+  const link = useApp((s) => s.remoteLinks[chat.id]);
+  const remote = useApp((s) => s.remote);
+  const helpers = useApp((s) => (s.runs[chat.id] ? countHelpers(s.open[chat.id]?.messages.at(-1)) : 0));
+  const icons = useLayout("chatIcons");
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+
+  if (editing) {
+    const finish = (value: string) => {
+      setEditing(false);
+      if (value.trim() && value.trim() !== chat.title) renameChat(chat.id, value.trim());
+    };
+    return (
+      <input
+        autoFocus
+        aria-label="Chat name"
+        defaultValue={chat.title}
+        onFocus={(e) => e.target.select()}
+        onBlur={(e) => finish(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setEditing(false);
+        }}
+        className="h-11 w-full rounded-xl bg-bg px-3 outline-none ring-2 ring-accent"
+      />
+    );
+  }
+  if (confirming) {
+    return (
+      <div className="flex min-h-11 items-center gap-1 rounded-xl bg-fg/10 pr-1.5 pl-3">
+        <span className="flex-1 truncate">Delete this chat?</span>
+        <button type="button" autoFocus onClick={() => deleteChat(chat.id)} className="h-6 rounded-md px-2 text-danger hover:bg-line">Delete</button>
+        <button type="button" onClick={() => setConfirming(false)} className="h-6 rounded-md px-2 text-muted hover:bg-line">Keep</button>
+      </div>
+    );
+  }
+  return (
+    <div data-part="chat" data-on={active || undefined} data-running={running || undefined} className={`group relative flex items-center rounded-xl pr-2 transition-colors ${active ? "bg-fg/10" : "hover:bg-fg/6"}`}>
+      <button
+        type="button"
+        title={look.text ? `${chat.title}\n${look.text}` : chat.title}
+        aria-current={active}
+        onClick={() => openChat(chat.id)}
+        onDoubleClick={() => setEditing(true)}
+        className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl pl-1.5 text-left"
+      >
+        {icons === "clank" && <Mascot form={look.form} size={34} tint={tintFor(chat.id)} still={!running} />}
+        {icons === "dot" && look.text && <span className={`ml-1 size-1.5 shrink-0 rounded-full bg-accent ${running ? "working-dot" : ""}`} />}
+        <span data-part="chat-title" className={`truncate ${icons === "clank" ? "" : "first:pl-1"} ${active || look.text ? "font-semibold text-fg" : "text-muted"}`}>{chat.title}</span>
+        <span className="sr-only">{look.text}</span>
+      </button>
+      {look.form === "padlock" && <span className="ml-1.5 shrink-0 rounded-lg bg-accent px-2 py-0.5 text-xs font-bold text-accent-ink">Needs you</span>}
+      {helpers > 0 && (
+        <button
+          type="button"
+          title={`${helpers} helper${helpers === 1 ? "" : "s"} working`}
+          onClick={() => openChat(chat.id).then(() => openHelper(null))}
+          className="flex h-6 shrink-0 items-center gap-1 rounded-md px-1 text-[0.8125rem] font-semibold text-fg tabular-nums"
+        >
+          <ClankFace tint={tintFor(chat.id)} size={17} />
+          {helpers}
+        </button>
+      )}
+      <Menu
+        label={`Options for ${chat.title}`}
+        width="w-52"
+        place="bottom span-right"
+        triggerClass="touch-show absolute top-2 right-1.5 grid size-7 place-items-center rounded-lg bg-hover text-muted opacity-0 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
+        trigger={<Icon of={Ellipsis} size={15} />}
+      >
+        {!remote && (
+          <MenuItem
+            icon={Smartphone}
+            name={link ? "Remove from Claude app" : "Control from phone"}
+            onSelect={() => setRemoteControl(chat.id, !link)}
+          />
+        )}
+        <MenuItem icon={Pencil} name="Rename" onSelect={() => setEditing(true)} />
+        <MenuItem icon={Trash2} name="Delete" danger onSelect={() => setConfirming(true)} />
+      </Menu>
+    </div>
+  );
+}
+
+export function Project({ cwd, chats }: { cwd: string; chats: ConversationMeta[] }) {
+  const [open, setOpen] = useState(true);
+  const [all, setAll] = useState(false);
+  const busy = useApp((s) => chats.filter((c) => s.runs[c.id]).length);
+  // Chats that make styles go together, and have no use for a style or a new chat of their own.
+  const making = !!stylesFolder(`${cwd}\\`);
+  const name = making ? "My styles" : cwd ? fileName(cwd) : "No folder";
+  return (
+    <section style={{ "--c": projectColor(cwd || null) ?? undefined } as object} data-part="project" className="project mb-2 rounded-[1.25rem] p-1.5">
+      <div className="group relative flex min-h-8 items-center" onContextMenu={openProjectMenu}>
+        <button
+          type="button"
+          data-part="project-name"
+          title={cwd || "Chats without a folder"}
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="project-name flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 text-left text-[0.8125rem]"
+        >
+          <span className="truncate font-bold">{name}</span>
+          {!open && <Icon of={ChevronRight} size={13} />}
+          {!open && busy > 0 && <span className="working-dot ml-1 size-1.5 rounded-full bg-accent" />}
+        </button>
+        {!making && (
+          <button
+            type="button"
+            aria-label={`New chat in ${name}`}
+            title={`New chat in ${name}`}
+            onClick={() => newChat(cwd || null)}
+            className="project-name grid size-8 place-items-center rounded-lg hover:bg-fg/10"
+          >
+            <Icon of={Plus} size={16} />
+          </button>
+        )}
+        {cwd && !making && <ProjectStyleMenu cwd={cwd} name={name} />}
+      </div>
+      {open && (all ? chats : chats.slice(0, SHOWN)).map((chat) => <ChatRow key={chat.id} chat={chat} />)}
+      {open && chats.length > SHOWN && (
+        <button type="button" onClick={() => setAll(!all)} className="h-7 rounded-lg px-2.5 text-xs text-faint hover:text-fg">
+          {all ? "Show fewer" : `Show ${chats.length - SHOWN} more`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+export function Projects() {
+  const chats = useApp((s) => s.chats);
+  // Chats arrive newest first, so projects come out in order of recent use too.
+  const projects = useMemo(() => Map.groupBy(chats, (c) => stylesFolder(c.cwd) ?? c.cwd ?? ""), [chats]);
+  if (useLayout("chats") === "recent") {
+    return (
+      <section data-part="project">
+        {chats.length > 0 && <h2 data-part="project-name" className="px-2.5 pt-2 pb-1 text-xs font-medium text-faint">Recent</h2>}
+        {chats.map((chat) => (
+          <ChatRow key={chat.id} chat={chat} />
+        ))}
+      </section>
+    );
+  }
+  return [...projects].map(([cwd, group]) => <Project key={cwd} cwd={cwd} chats={group} />);
+}
+
+export function Sidebar() {
+  const empty = useApp((s) => !s.chats.length);
+  return (
+    <aside data-part="sidebar" className="flex w-[var(--sidebar-width,18rem)] shrink-0 flex-col bg-sidebar">
+      <div data-tauri-drag-region data-part="sidebar-top" className="flex h-11 shrink-0 items-center gap-1 px-2">
+        <IconButton icon={PanelLeft} label="Hide sidebar (Ctrl+B)" onClick={() => useApp.setState({ sidebar: false })} />
+        <button type="button" data-part="home-button" onClick={goHome} title="Home" className="rounded-lg px-1.5 text-base font-bold tracking-[-0.01em]">ClankerGUI</button>
+      </div>
+      <div className="px-2 pt-1 pb-2">
+        <button
+          type="button"
+          data-part="new-chat"
+          title="New chat (Ctrl+N)"
+          onClick={() => newChat()}
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-accent font-bold text-accent-ink transition-[filter] hover:brightness-105"
+        >
+          <Icon of={Plus} size={17} />
+          New chat
+        </button>
+      </div>
+      <StyleSlot name="sidebar-top" />
+      <nav aria-label="Chats" data-part="chats" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <Projects />
+        {empty && <p className="px-2.5 pt-2 text-xs text-faint">Your chats will show up here, grouped by project folder.</p>}
+      </nav>
+      <StyleSlot name="sidebar-bottom" />
+      <div data-part="sidebar-bottom" className="flex items-center gap-1 p-2">
+        <ModelPicker sidebar />
+        <OvernightButton />
+        <IconButton icon={Settings} label="Settings (Ctrl+,)" onClick={() => useApp.setState({ settingsOpen: true })} />
+      </div>
+    </aside>
+  );
+}

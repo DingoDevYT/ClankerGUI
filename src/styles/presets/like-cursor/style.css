@@ -1,0 +1,64 @@
+[data-part="app"] {
+  font-size: 0.8125rem;
+}
+
+[data-part="sidebar"] {
+  border-right: 1px solid var(--line);
+}
+
+[data-part="header"] {
+  border-bottom: 1px solid var(--line);
+}
+
+[data-part="title"] {
+  font-weight: 500;
+}
+
+[data-part="question"] {
+  font-size: 1.25rem;
+  font-weight: 500;
+}
+
+/* What you asked stands across the whole column, like the box you typed it in. */
+[data-part="bubble"] {
+  width: 100%;
+  max-width: none;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+[data-part="message-box"] {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  --shadow: none;
+}
+
+[data-part="message-box"]:focus-within {
+  border-color: color-mix(in oklab, var(--faint) 45%, var(--line));
+}
+
+[data-part="message-input"] {
+  padding: 0.625rem 0.75rem 0.25rem;
+}
+
+:is([data-part="send"], [data-part="stop"]) {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+}
+
+[data-part="chat-title"] {
+  font-weight: 450;
+}
+
+[data-part="code"] {
+  border: 1px solid var(--line);
+}
+
+/* Without an accent colour of its own, a waiting chat would be the loudest thing on the page. */
+[data-part="needs-you"] {
+  border: 1px solid var(--line);
+  background: var(--bubble);
+  color: var(--bubble-ink);
+}

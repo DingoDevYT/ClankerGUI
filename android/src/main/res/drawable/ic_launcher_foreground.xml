@@ -1,0 +1,9 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.3" android:scaleY="0.3" android:translateX="15.60" android:translateY="18.90">
+        <path android:fillColor="#c98a24" android:pathData="M128,42h0a4,4 0 0 1 4,4v26a4,4 0 0 1 -4,4h-0a4,4 0 0 1 -4,-4v-26a4,4 0 0 1 4,-4z"/>
+        <path android:fillColor="#e86f45" android:pathData="M128,30h0a12,12 0 0 1 12,12v0a12,12 0 0 1 -12,12h-0a12,12 0 0 1 -12,-12v-0a12,12 0 0 1 12,-12z"/>
+        <path android:fillColor="#f6c445" android:pathData="M88,68h80a46,46 0 0 1 46,46v44a46,46 0 0 1 -46,46h-80a46,46 0 0 1 -46,-46v-44a46,46 0 0 1 46,-46z"/>
+        <path android:fillColor="#23201d" android:pathData="M96,98h64a30,30 0 0 1 30,30v16a30,30 0 0 1 -30,30h-64a30,30 0 0 1 -30,-30v-16a30,30 0 0 1 30,-30z"/>
+        <path android:fillColor="#96f0d6" android:pathData="M102.5,117h0.0a9.5,9.5 0 0 1 9.5,9.5v19.0a9.5,9.5 0 0 1 -9.5,9.5h-0.0a9.5,9.5 0 0 1 -9.5,-9.5v-19.0a9.5,9.5 0 0 1 9.5,-9.5zM153.5,117h0.0a9.5,9.5 0 0 1 9.5,9.5v19.0a9.5,9.5 0 0 1 -9.5,9.5h-0.0a9.5,9.5 0 0 1 -9.5,-9.5v-19.0a9.5,9.5 0 0 1 9.5,-9.5z"/>
+    </group>
+</vector>

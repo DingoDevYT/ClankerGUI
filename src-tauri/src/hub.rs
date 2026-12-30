@@ -1,0 +1,1244 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    future::Future,
+    iter, mem,
+    path::{Path, PathBuf},
+    pin::pin,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tauri::ipc::Channel;
+use tokio::{
+    select,
+    sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, unbounded_channel},
+    time::{Instant, interval},
+};
+use tokio_util::sync::{CancellationToken, DropGuard};
+
+use crate::{
+    conversation::{apply_event, has_attachment, is_image, message_text, title},
+    images, job, pace,
+    providers::{
+        Outside,
+        Catalog, Decision, EventSink, HistoryMessage, PermissionReply, ProviderEvent, ProviderInfo,
+        ProviderRegistry, ProviderStatus, TurnControl, TurnRequest, TurnSummary,
+    },
+    setup::{Can, ChatSetup, Leave},
+    store::{Conversation, ConversationMeta, Device, Settings, Store},
+    util::{now_ms, random},
+};
+
+const FLUSH_EVERY: Duration = Duration::from_millis(33);
+const SAVE_EVERY: Duration = Duration::from_secs(2);
+const MAX_PREVIEWS: usize = 8;
+/// How many chats go into the Claude app by themselves, and how fresh they must be.
+const MAX_SHARED: usize = 5;
+const RECENT: i64 = 7 * 24 * 60 * 60 * 1000;
+const MAX_REASON: usize = 4000;
+const BYPASS: &str = "bypassPermissions";
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+pub struct Draft {
+    pub text: String,
+    pub attachments: Vec<String>,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct ChatOptions {
+    pub provider: String,
+    pub model: String,
+    pub mode: String,
+    pub pace: String,
+    pub setup: Option<ChatSetup>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendRequest {
+    pub conversation_id: String,
+    pub draft: Draft,
+    pub options: ChatOptions,
+}
+
+#[derive(Serialize, Clone)]
+pub struct QueuedMessage {
+    id: String,
+    #[serde(flatten)]
+    draft: Draft,
+    #[serde(skip)]
+    client: Client,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct RunState {
+    started_at: i64,
+    status: Option<String>,
+    permissions: Vec<Value>,
+}
+
+#[derive(Serialize)]
+pub struct FetchedConversation {
+    #[serde(flatten)]
+    pub chat: Conversation,
+    seq: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    client: String,
+    remote: bool,
+    settings: Settings,
+    providers: Vec<ProviderInfo>,
+    chats: Vec<ConversationMeta>,
+    runs: HashMap<String, RunState>,
+    queues: HashMap<String, Vec<QueuedMessage>>,
+    overnight: Option<Value>,
+    remote_links: HashMap<String, String>,
+    /// How much memory the PC has, in bytes.
+    total_memory: u64,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ServerEvent {
+    Chat { meta: ConversationMeta },
+    ChatDeleted { id: String },
+    /// `user` is None when nobody sent anything, such as when a background task finishes.
+    TurnStarted { meta: ConversationMeta, user: Option<Value>, reply: Value, run: RunState },
+    TurnEvents { id: String, seq: u64, events: Vec<ProviderEvent> },
+    TurnEnded { meta: ConversationMeta, reply: Value },
+    Queue { id: String, items: Vec<QueuedMessage> },
+    QueueReturned { id: String, client: String, draft: Draft },
+    Settings { settings: Settings },
+    Overnight { state: Option<Value> },
+    Report { report: Value },
+    RemoteLink { id: String, url: Option<String> },
+}
+
+/// Who is asking. Phones are held to the limits in docs/remote.md.
+#[derive(Clone, PartialEq)]
+pub enum Client {
+    /// The app itself. Queued messages from it are dropped rather than returned.
+    Host,
+    Desktop,
+    Phone(String),
+}
+
+impl Client {
+    fn id(&self) -> &str {
+        match self {
+            Client::Host => "host",
+            Client::Desktop => "desktop",
+            Client::Phone(device) => device,
+        }
+    }
+}
+
+enum Link {
+    Host(UnboundedSender<ServerEvent>),
+    Desktop(Channel<ServerEvent>),
+    /// Dropping the guard closes the phone's socket. `alerts` marks the phone app's background
+    /// connection, which shows notifications but no chats.
+    Phone { messages: Sender<String>, alerts: bool, _open: DropGuard },
+}
+
+impl Link {
+    /// False once the other end is gone, or too far behind to catch up.
+    fn send(&self, event: &ServerEvent) -> bool {
+        match self {
+            Link::Host(events) => events.send(event.clone()).is_ok(),
+            Link::Desktop(events) => {
+                let _ = events.send(event.clone());
+                true
+            }
+            Link::Phone { messages, alerts, .. } => {
+                let mut event = event.clone();
+                match &mut event {
+                    ServerEvent::TurnEvents { events, .. } => {
+                        events.retain(|e| match e {
+                            ProviderEvent::PermissionRequest { .. } | ProviderEvent::PermissionClosed { .. } => true,
+                            // Would be most of the traffic, and is only of use at the PC.
+                            ProviderEvent::Raw { .. } => false,
+                            _ => !alerts,
+                        });
+                        if events.is_empty() {
+                            return true;
+                        }
+                    }
+                    ServerEvent::QueueReturned { .. }
+                    | ServerEvent::Settings { .. }
+                    | ServerEvent::Overnight { .. }
+                    | ServerEvent::Report { .. }
+                    | ServerEvent::RemoteLink { .. }
+                        if *alerts =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+                messages.try_send(json!({ "event": event }).to_string()).is_ok()
+            }
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        !matches!(self, Link::Phone { messages, .. } if messages.is_closed())
+    }
+
+    /// Whether someone could see a draft that is given back here.
+    fn shows_chats(&self) -> bool {
+        self.is_open() && !matches!(self, Link::Phone { alerts: true, .. })
+    }
+}
+
+struct Run {
+    /// Tells this turn from a later one in a chat with the same id.
+    turn: String,
+    chat: Conversation,
+    state: RunState,
+    cancel: CancellationToken,
+    replies: UnboundedSender<PermissionReply>,
+    notes: UnboundedSender<String>,
+    unsaved: bool,
+    saved_at: Instant,
+}
+
+impl Run {
+    fn apply(&mut self, event: &ProviderEvent) {
+        if let Some(reply) = self.chat.messages.last_mut() {
+            apply_event(reply, event);
+        }
+        let permissions = &mut self.state.permissions;
+        match event {
+            ProviderEvent::Session { session_id } => self.chat.meta.session_id = Some(session_id.clone()),
+            ProviderEvent::ModeChanged { mode } => self.chat.meta.mode = mode.clone(),
+            ProviderEvent::Status { text } => self.state.status = text.clone(),
+            ProviderEvent::PermissionRequest { .. } => {
+                let mut request = json!(event);
+                request.as_object_mut().expect("events are objects").remove("type");
+                permissions.push(request);
+            }
+            ProviderEvent::PermissionClosed { id } => permissions.retain(|p| p["id"] != id.as_str()),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    links: Vec<(Client, Link)>,
+    runs: HashMap<String, Run>,
+    queues: HashMap<String, Vec<QueuedMessage>>,
+    /// Drafts to give back to clients that are away, such as a phone that went to sleep.
+    unclaimed: Vec<(Client, ServerEvent)>,
+    overnight: Option<Value>,
+    /// Where the Claude app can control a chat, for chats that allow it.
+    remote_links: HashMap<String, String>,
+    /// Counts `TurnEvents` batches.
+    seq: u64,
+}
+
+impl State {
+    fn emit(&mut self, event: ServerEvent) {
+        self.links.retain(|(_, link)| link.send(&event));
+    }
+
+    fn is_connected(&self, client: &Client) -> bool {
+        self.links.iter().any(|(c, link)| c == client && link.is_open())
+    }
+
+    fn set_queue(&mut self, id: &str, items: Vec<QueuedMessage>) {
+        self.emit(ServerEvent::Queue { id: id.into(), items: items.clone() });
+        if items.is_empty() {
+            self.queues.remove(id);
+        } else {
+            self.queues.insert(id.into(), items);
+        }
+    }
+
+    fn set_remote_link(&mut self, id: &str, url: Option<String>) {
+        match &url {
+            Some(url) => self.remote_links.insert(id.into(), url.clone()),
+            None => self.remote_links.remove(id),
+        };
+        self.emit(ServerEvent::RemoteLink { id: id.into(), url });
+    }
+
+    /// The turn did not finish, so queued messages go back to whoever wrote them instead
+    /// of being sent blind.
+    fn return_queue(&mut self, id: &str, queue: Vec<QueuedMessage>) {
+        let mut returned: Vec<(Client, Draft)> = vec![];
+        for QueuedMessage { client, draft, .. } in queue {
+            let index = returned.iter().position(|(c, _)| *c == client).unwrap_or_else(|| {
+                returned.push((client, Draft::default()));
+                returned.len() - 1
+            });
+            let whole = &mut returned[index].1;
+            let texts = [whole.text.as_str(), draft.text.trim()];
+            whole.text = texts.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+            for path in draft.attachments {
+                if !whole.attachments.contains(&path) {
+                    whole.attachments.push(path);
+                }
+            }
+        }
+        for (client, draft) in returned.into_iter().filter(|(client, _)| *client != Client::Host) {
+            let event = ServerEvent::QueueReturned { id: id.into(), client: client.id().into(), draft };
+            if !self.links.iter().any(|(c, link)| *c == client && link.shows_chats()) {
+                self.unclaimed.push((client, event.clone()));
+            }
+            self.emit(event);
+        }
+        self.set_queue(id, vec![]);
+    }
+}
+
+/// Owns every chat. The desktop window and paired phones are equal clients of it.
+pub struct Hub {
+    pub store: Store,
+    registry: ProviderRegistry,
+    /// Working folder for chats where the user has not chosen one.
+    workspace: PathBuf,
+    /// Where pasted images are kept; files here belong to the chat they were pasted in.
+    images: PathBuf,
+    previews: Mutex<VecDeque<(String, String)>>,
+    state: Mutex<State>,
+    /// Set once, as the app starts.
+    pub overnight: OnceLock<Arc<crate::overnight::Overnight>>,
+}
+
+impl Hub {
+    pub fn new(store: Store, registry: ProviderRegistry, workspace: PathBuf, images: PathBuf) -> Arc<Self> {
+        let hub = Arc::new(Self {
+            store,
+            registry,
+            workspace,
+            images,
+            previews: Mutex::default(),
+            state: Mutex::default(),
+            overnight: OnceLock::new(),
+        });
+        for provider in hub.registry.all() {
+            let (turns, links) = (Arc::downgrade(&hub), Arc::downgrade(&hub));
+            provider.on_outside(Outside {
+                turn: Arc::new(move |id, text| turns.upgrade()?.outside_turn(id, text)),
+                link: Arc::new(move |id, url| {
+                    if let Some(hub) = links.upgrade() {
+                        hub.state.lock().unwrap().set_remote_link(id, url);
+                    }
+                }),
+            });
+        }
+        hub
+    }
+
+    // Clients
+
+    fn connect(&self, state: &mut State, client: Client, link: Link) -> Result<Snapshot, String> {
+        let snapshot = Snapshot {
+            client: client.id().into(),
+            remote: matches!(client, Client::Phone(_)),
+            settings: self.store.settings()?,
+            providers: self.registry.all().iter().map(|p| p.info()).collect(),
+            chats: self.store.list()?,
+            runs: state.runs.iter().map(|(id, run)| (id.clone(), run.state.clone())).collect(),
+            queues: state.queues.clone(),
+            overnight: state.overnight.clone(),
+            remote_links: state.remote_links.clone(),
+            total_memory: job::total_memory(),
+        };
+        for (owner, event) in mem::take(&mut state.unclaimed) {
+            if owner == client && link.shows_chats() {
+                link.send(&event);
+            } else {
+                state.unclaimed.push((owner, event));
+            }
+        }
+        state.links.push((client, link));
+        Ok(snapshot)
+    }
+
+    /// Replaces the channel of a window that was open before, which a reload leaves behind.
+    pub fn connect_desktop(&self, events: Channel<ServerEvent>) -> Result<Snapshot, String> {
+        let state = &mut *self.state.lock().unwrap();
+        state.links.retain(|(client, _)| *client != Client::Desktop);
+        self.connect(state, Client::Desktop, Link::Desktop(events))
+    }
+
+    /// Checks the token and connects in one step, so a phone revoked meanwhile cannot slip in.
+    /// None if the token is wrong. `open` is cancelled when the phone has to go.
+    pub fn connect_phone(
+        &self,
+        token: &str,
+        alerts: bool,
+        messages: Sender<String>,
+        open: &CancellationToken,
+    ) -> Result<Option<(String, Snapshot)>, String> {
+        let state = &mut *self.state.lock().unwrap();
+        let hash = Sha256::digest(token);
+        let mut devices = self.store.devices()?.into_iter();
+        let Some(Device { id, .. }) = devices.find(|d| d.token_hash[..].ct_eq(&hash[..]).into()) else {
+            return Ok(None);
+        };
+        self.store.device_seen(&id, now_ms())?;
+        let link = Link::Phone { messages, alerts, _open: open.clone().drop_guard() };
+        let snapshot = self.connect(state, Client::Phone(id.clone()), link)?;
+        Ok(Some((id, snapshot)))
+    }
+
+    pub fn revoke_phone(&self, device: &str) -> Result<(), String> {
+        let state = &mut *self.state.lock().unwrap();
+        self.store.remove_device(device)?;
+        let phone = Client::Phone(device.into());
+        state.links.retain(|(client, _)| *client != phone);
+        state.unclaimed.retain(|(client, _)| *client != phone);
+        Ok(())
+    }
+
+    pub fn is_phone_connected(&self, device: &str) -> bool {
+        self.state.lock().unwrap().is_connected(&Client::Phone(device.into()))
+    }
+
+    // Chats
+
+    /// The chat as it stands, including a reply still being written.
+    fn chat(&self, state: &State, id: &str) -> Result<Conversation, String> {
+        state.runs.get(id).map_or_else(|| self.store.get(id), |run| Ok(run.chat.clone()))
+    }
+
+    pub fn conversation(&self, id: &str) -> Result<FetchedConversation, String> {
+        let state = self.state.lock().unwrap();
+        Ok(FetchedConversation { chat: self.chat(&state, id)?, seq: state.seq })
+    }
+
+    fn change(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut ConversationMeta) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let state = &mut *self.state.lock().unwrap();
+        let mut chat = self.chat(state, id)?;
+        change(&mut chat.meta)?;
+        self.store.save(&chat)?;
+        if let Some(run) = state.runs.get_mut(id) {
+            run.chat.meta = chat.meta.clone();
+        }
+        state.emit(ServerEvent::Chat { meta: chat.meta });
+        Ok(())
+    }
+
+    pub fn rename(&self, id: &str, title: String) -> Result<(), String> {
+        self.change(id, |meta| {
+            meta.title = title;
+            Ok(())
+        })
+    }
+
+    pub fn set_options(&self, id: &str, options: ChatOptions, client: &Client) -> Result<(), String> {
+        let pace = options.pace.clone();
+        self.change(id, |meta| {
+            if let Client::Phone(_) = client {
+                self.check_options(&options, Some(meta))?;
+            }
+            let ChatOptions { provider, model, mode, pace, setup, cwd } = options;
+            let session_id = meta.session_id.take().filter(|_| meta.provider == provider);
+            *meta = ConversationMeta { provider, model, mode, pace, setup, cwd, session_id, ..meta.clone() };
+            Ok(())
+        })?;
+        pace::apply(&self.store.settings()?, Some((id, &pace)));
+        Ok(())
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<(), String> {
+        {
+            let state = &mut *self.state.lock().unwrap();
+            if let Ok(chat) = self.chat(state, id) {
+                images::remove_pasted(&self.images, &chat.messages);
+            }
+            self.store.delete(id)?;
+            if let Some(run) = state.runs.remove(id) {
+                run.cancel.cancel();
+            }
+            state.queues.remove(id);
+            state.remote_links.remove(id);
+            state.emit(ServerEvent::ChatDeleted { id: id.into() });
+        }
+        self.release(id).await;
+        Ok(())
+    }
+
+    async fn release(&self, id: &str) {
+        for provider in self.registry.all() {
+            provider.release(id).await;
+        }
+    }
+
+    // Turns
+
+    /// Starts a turn, or queues the message if one is running. `options` are for a chat
+    /// that does not exist yet; without them it has to.
+    pub fn send(
+        self: &Arc<Self>,
+        id: String,
+        draft: Draft,
+        options: Option<ChatOptions>,
+        client: Client,
+    ) -> Result<(), String> {
+        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
+            return Err("There is nothing to send.".into());
+        }
+        let state = &mut *self.state.lock().unwrap();
+        let is_phone = matches!(client, Client::Phone(_));
+        if is_phone {
+            for path in &draft.attachments {
+                let pasted = Path::new(path).parent() == Some(&self.images);
+                if !pasted && !self.shows(state, path, has_attachment)? {
+                    return Err("Phones can only attach their own pictures.".into());
+                }
+            }
+        }
+        if state.runs.contains_key(&id) {
+            let mut queue = state.queues.remove(&id).unwrap_or_default();
+            queue.push(QueuedMessage { id: random::<16>(), draft, client });
+            state.set_queue(&id, queue);
+            return Ok(());
+        }
+        let chat = match (self.store.find(&id)?, options) {
+            (Some(chat), _) => chat,
+            (None, None) => return Err("That chat no longer exists.".into()),
+            (None, Some(options)) => {
+                if is_phone {
+                    self.check_options(&options, None)?;
+                }
+                let ChatOptions { provider, model, mode, pace, setup, cwd } = options;
+                let title = title(&draft.text, &draft.attachments);
+                let (session_id, updated_at) = (None, now_ms());
+                let meta = ConversationMeta { id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup };
+                Conversation { meta, messages: vec![] }
+            }
+        };
+        self.start(state, chat, draft);
+        Ok(())
+    }
+
+    fn start(self: &Arc<Self>, state: &mut State, chat: Conversation, draft: Draft) {
+        let (text, attachments) = (draft.text.trim(), &draft.attachments);
+        let list = attachments.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n");
+        let prompt = match (text, list.as_str()) {
+            (text, "") => text.into(),
+            ("", list) => format!("Attached:\n{list}"),
+            (text, list) => format!("{text}\n\nAttached:\n{list}"),
+        };
+        let history = chat.messages.iter().map(|m| HistoryMessage {
+            role: m["role"].as_str().unwrap_or_default().into(),
+            text: message_text(m),
+        });
+        let request = TurnRequest {
+            prompt,
+            images: attachments.iter().filter(|p| is_image(p)).map(PathBuf::from).collect(),
+            history: history.filter(|m| !m.text.is_empty()).collect(),
+            ..self.request(&chat.meta)
+        };
+        let (id, provider) = (chat.meta.id.clone(), chat.meta.provider.clone());
+        let (turn, control) = self.begin(state, chat, Some(&draft));
+        let (sender, inbox) = unbounded_channel();
+        let events: EventSink = Arc::new(move |event| {
+            let _ = sender.send(event);
+        });
+        let hub = self.clone();
+        let work = async move {
+            let settings = hub.store.settings()?;
+            hub.registry.get(&provider)?.run_turn(&settings, request, events, control).await
+        };
+        tokio::spawn(self.clone().run(id, turn, inbox, work));
+    }
+
+    /// Shows a turn that began without us, such as from the Claude app. The provider sends
+    /// its events, and `Done` or `Failed` last, into the returned sink.
+    fn outside_turn(self: &Arc<Self>, id: &str, text: Option<String>) -> Option<(EventSink, TurnControl)> {
+        let state = &mut *self.state.lock().unwrap();
+        if state.runs.contains_key(id) {
+            return None;
+        }
+        let chat = self.store.get(id).ok()?;
+        let draft = text.map(|text| Draft { text, attachments: vec![] });
+        let (turn, control) = self.begin(state, chat, draft.as_ref());
+        let (sender, inbox) = unbounded_channel();
+        let (end, mut ended) = unbounded_channel();
+        let events: EventSink = Arc::new(move |event| {
+            let _ = match event {
+                ProviderEvent::Done { summary } => end.send(Ok(summary)).is_ok(),
+                ProviderEvent::Failed { message } => end.send(Err(message)).is_ok(),
+                event => sender.send(event).is_ok(),
+            };
+        });
+        let work = async move {
+            let cut_off = || Err("The reply was cut off before it finished.".into());
+            ended.recv().await.unwrap_or_else(cut_off)
+        };
+        tokio::spawn(self.clone().run(id.into(), turn, inbox, work));
+        Some((events, control))
+    }
+
+    /// Adds the messages of a new turn and tells every client.
+    fn begin(&self, state: &mut State, mut chat: Conversation, draft: Option<&Draft>) -> (String, TurnControl) {
+        let turn = random::<16>();
+        let user = draft.map(|Draft { text, attachments }| {
+            let parts = [json!({ "type": "text", "text": text.trim() })];
+            let mut user = json!({ "id": random::<16>(), "role": "user", "parts": parts, "attachments": attachments });
+            let setup = chat.meta.setup.as_ref().filter(|_| chat.messages.is_empty());
+            if let Some(brief) = setup.and_then(|setup| setup.brief(text)) {
+                user["setup"] = json!(brief);
+            }
+            user
+        });
+        let reply = json!({ "id": turn, "role": "assistant", "parts": [] });
+        chat.meta.updated_at = now_ms();
+        chat.messages.extend(user.iter().chain([&reply]).cloned());
+        let unsaved = self.store.save(&chat).is_err();
+        let meta = chat.meta.clone();
+        let run = RunState { started_at: now_ms(), status: None, permissions: vec![] };
+        let cancel = CancellationToken::new();
+        let (sender, replies) = unbounded_channel();
+        let (note_sender, notes) = unbounded_channel();
+        let control = TurnControl { cancel: cancel.clone(), replies, notes };
+        state.runs.insert(
+            meta.id.clone(),
+            Run {
+                turn: turn.clone(),
+                chat,
+                state: run.clone(),
+                cancel,
+                replies: sender,
+                notes: note_sender,
+                unsaved,
+                saved_at: Instant::now(),
+            },
+        );
+        state.emit(ServerEvent::TurnStarted { meta, user, reply, run });
+        (turn, control)
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        id: String,
+        turn: String,
+        mut inbox: UnboundedReceiver<ProviderEvent>,
+        work: impl Future<Output = Result<TurnSummary, String>>,
+    ) {
+        let mut work = pin!(work);
+        let mut tick = interval(FLUSH_EVERY);
+        let result = loop {
+            select! {
+                result = &mut work => break result,
+                _ = tick.tick() => self.advance(&id, &turn, &mut inbox, None),
+            };
+        };
+        let last = match result {
+            Ok(summary) => ProviderEvent::Done { summary },
+            Err(message) => ProviderEvent::Failed { message },
+        };
+        if !self.advance(&id, &turn, &mut inbox, Some(last)) {
+            // The chat was deleted while its provider was still winding down.
+            self.release(&id).await;
+        }
+    }
+
+    /// Applies what has arrived and passes it on, then ends the turn if `last` is given.
+    /// False if the turn's chat is gone.
+    fn advance(
+        self: &Arc<Self>,
+        id: &str,
+        turn: &str,
+        inbox: &mut UnboundedReceiver<ProviderEvent>,
+        last: Option<ProviderEvent>,
+    ) -> bool {
+        let state = &mut *self.state.lock().unwrap();
+        let Some(run) = state.runs.get_mut(id).filter(|run| run.turn == turn) else {
+            return false;
+        };
+        let ended = last.is_some();
+        let completed = matches!(&last, Some(ProviderEvent::Done { summary }) if !summary.stopped);
+        let arrived = iter::from_fn(|| inbox.try_recv().ok()).chain(last);
+        let events: Vec<_> = arrived.collect();
+        let before = run.chat.meta.clone();
+        events.iter().for_each(|event| run.apply(event));
+        run.unsaved |= !events.is_empty();
+        if run.unsaved && run.saved_at.elapsed() >= SAVE_EVERY {
+            run.unsaved = self.store.save(&run.chat).is_err();
+            run.saved_at = Instant::now();
+        }
+        let meta = run.chat.meta.clone();
+        if !events.is_empty() {
+            state.seq += 1;
+            state.emit(ServerEvent::TurnEvents { id: id.into(), seq: state.seq, events });
+        }
+        if meta != before {
+            state.emit(ServerEvent::Chat { meta });
+        }
+        if ended {
+            self.finish(state, id, completed);
+        }
+        true
+    }
+
+    fn finish(self: &Arc<Self>, state: &mut State, id: &str, completed: bool) {
+        let Some(mut run) = state.runs.remove(id) else { return };
+        let saved = self.store.save(&run.chat);
+        let completed = completed && saved.is_ok();
+        if let Err(message) = saved {
+            run.apply(&ProviderEvent::Failed { message });
+        }
+        let reply = run.chat.messages.last().cloned().unwrap_or_default();
+        state.emit(ServerEvent::TurnEnded { meta: run.chat.meta.clone(), reply });
+        match state.queues.remove(id) {
+            Some(mut queue) if completed => {
+                let next = queue.remove(0);
+                state.set_queue(id, queue);
+                self.start(state, run.chat, next.draft);
+            }
+            Some(queue) => state.return_queue(id, queue),
+            None => {}
+        }
+    }
+
+    pub fn stop(&self, id: &str) {
+        if let Some(run) = self.state.lock().unwrap().runs.get(id) {
+            run.cancel.cancel();
+        }
+    }
+
+    /// `message` tells Claude why, or what to do instead, when the decision is to deny.
+    pub fn answer(&self, id: &str, request_id: String, decision: Decision, message: Option<String>) {
+        let message = message.filter(|m| decision == Decision::Deny && !m.trim().is_empty());
+        let message = message.map(|m| m.chars().take(MAX_REASON).collect());
+        if let Some(run) = self.state.lock().unwrap().runs.get(id) {
+            let _ = run.replies.send(PermissionReply { request_id, decision, message });
+        }
+    }
+
+    pub fn remove_queued(&self, id: &str, item: &str) {
+        let state = &mut *self.state.lock().unwrap();
+        if let Some(mut queue) = state.queues.remove(id) {
+            queue.retain(|q| q.id != item);
+            state.set_queue(id, queue);
+        }
+    }
+
+    /// Called as the app closes, so replies cut short keep what had arrived.
+    pub fn save_running(&self) {
+        for run in self.state.lock().unwrap().runs.values() {
+            let _ = self.store.save(&run.chat);
+        }
+    }
+
+    // Settings and providers
+
+    pub fn save_settings(&self, wanted: Settings, client: &Client) -> Result<(), String> {
+        let state = &mut *self.state.lock().unwrap();
+        let settings = match client {
+            Client::Phone(_) => {
+                let current = self.store.settings()?;
+                let Settings { theme, name, model, mode, pace, loadouts, recent_skills, .. } = wanted;
+                if !["dark", "light", "system"].contains(&theme.as_str()) {
+                    return Err("There is no such theme.".into());
+                }
+                self.check_choices(&current.provider, &model, &mode, &pace, Some(&current.mode))?;
+                for loadout in &loadouts {
+                    let old = current.loadouts.iter().find(|old| old.id == loadout.id);
+                    if old.is_none_or(|old| old.setup.can != loadout.setup.can) {
+                        check_can(&loadout.setup.can)?;
+                    }
+                    if old.is_none_or(|old| old.cwd != loadout.cwd) {
+                        self.check_folder(loadout.cwd.as_deref().unwrap_or_default())?;
+                    }
+                }
+                Settings { theme, name, model, mode, pace, loadouts, recent_skills, ..current }
+            }
+            _ => wanted,
+        };
+        self.store.save_settings(&settings)?;
+        pace::apply(&settings, None);
+        state.emit(ServerEvent::Settings { settings });
+        Ok(())
+    }
+
+    /// What a provider needs to work on a chat, with nothing to say yet.
+    fn request(&self, meta: &ConversationMeta) -> TurnRequest {
+        let cwd = meta.cwd.as_ref().filter(|c| !c.is_empty());
+        TurnRequest {
+            conversation_id: meta.id.clone(),
+            title: meta.title.clone(),
+            prompt: String::new(),
+            images: vec![],
+            model: meta.model.clone(),
+            mode: meta.mode.clone(),
+            pace: meta.pace.clone(),
+            setup: meta.setup.clone(),
+            cwd: cwd.map_or_else(|| self.workspace.clone(), PathBuf::from),
+            session_id: meta.session_id.clone(),
+            history: vec![],
+        }
+    }
+
+    /// Lets the Claude app control a chat, and returns the address it can be reached at.
+    pub async fn set_remote_control(&self, id: &str, enabled: Option<bool>) -> Result<Option<String>, String> {
+        let meta = self.conversation(id)?.chat.meta;
+        let settings = self.store.settings()?;
+        let provider = self.registry.get(&meta.provider)?;
+        provider.set_remote_control(&settings, &self.request(&meta), enabled).await
+    }
+
+    /// Brings the Claude app in line with the setting: the latest chats go in, so they can be
+    /// reached without being opened here first, or every chat comes out.
+    pub async fn follow_remote_setting(&self) -> Result<(), String> {
+        let ids: Vec<String> = if self.store.settings()?.remote_control {
+            let chats = self.store.list()?;
+            let newest = chats.into_iter().filter(|chat| chat.updated_at > now_ms() - RECENT);
+            newest.take(MAX_SHARED).map(|chat| chat.id).collect()
+        } else {
+            self.state.lock().unwrap().remote_links.keys().cloned().collect()
+        };
+        for id in ids {
+            self.set_remote_control(&id, None).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn provider_status(&self, provider: &str) -> Result<ProviderStatus, String> {
+        let settings = self.store.settings()?;
+        Ok(self.registry.get(provider)?.status(&settings).await)
+    }
+
+    pub async fn provider_catalog(&self, provider: &str, cwd: &str) -> Result<Catalog, String> {
+        let settings = self.store.settings()?;
+        let folder = if Path::new(cwd).is_dir() { Path::new(cwd) } else { &self.workspace };
+        self.registry.get(provider)?.catalog(&settings, folder).await
+    }
+
+    // Files
+
+    pub fn save_image(&self, bytes: &[u8]) -> Result<PathBuf, String> {
+        images::save(&self.images, bytes)
+    }
+
+    /// Keeps a page for showing in a frame, and returns its id.
+    pub fn add_preview(&self, html: String) -> String {
+        let id = random::<16>();
+        let mut previews = self.previews.lock().unwrap();
+        previews.push_back((id.clone(), html));
+        if previews.len() > MAX_PREVIEWS {
+            previews.pop_front();
+        }
+        id
+    }
+
+    pub fn preview(&self, id: &str) -> Option<String> {
+        self.previews.lock().unwrap().iter().find(|(known, _)| known == id).map(|(_, html)| html.clone())
+    }
+
+    // Limits for phones
+
+    fn check_choices(
+        &self,
+        provider: &str,
+        model: &str,
+        mode: &str,
+        pace: &str,
+        current_mode: Option<&str>,
+    ) -> Result<(), String> {
+        let modes = self.registry.get(provider)?.info().modes;
+        let allowed = mode != BYPASS && modes.iter().any(|m| m.id == mode);
+        if !allowed && current_mode != Some(mode) {
+            return Err("That permission mode cannot be chosen from a phone.".into());
+        }
+        // It becomes a command line argument, and must not pass for an option.
+        if model.starts_with('-') || !["blitz", "balanced", "quiet"].contains(&pace) {
+            return Err("There is no such model or pace.".into());
+        }
+        Ok(())
+    }
+
+    fn check_options(&self, options: &ChatOptions, current: Option<&ConversationMeta>) -> Result<(), String> {
+        let ChatOptions { provider, model, mode, pace, setup, cwd } = options;
+        self.check_choices(provider, model, mode, pace, current.map(|m| m.mode.as_str()))?;
+        match (current, setup) {
+            (Some(meta), setup) if meta.setup != *setup => {
+                return Err("Phones cannot change what a chat was allowed to do when it started.".into());
+            }
+            (None, Some(setup)) => check_can(&setup.can)?,
+            _ => {}
+        }
+        self.check_folder(cwd.as_deref().unwrap_or_default())
+    }
+
+    /// Phones may only open folders that a chat or the default already uses.
+    pub fn check_folder(&self, cwd: &str) -> Result<(), String> {
+        let used = |folder: &Option<String>| folder.as_deref() == Some(cwd);
+        if cwd.is_empty() || used(&self.store.settings()?.default_cwd) || self.store.list()?.iter().any(|m| used(&m.cwd)) {
+            return Ok(());
+        }
+        Err("Phones can only use folders a chat has used before.".into())
+    }
+
+    /// Phones may only read files that a chat shows, by exactly the path it shows.
+    pub fn check_file(&self, path: &str, shown: fn(&Value, &str) -> bool) -> Result<(), String> {
+        if self.shows(&self.state.lock().unwrap(), path, shown)? {
+            return Ok(());
+        }
+        Err("Phones can only open files from a chat.".into())
+    }
+
+    fn shows(&self, state: &State, path: &str, shown: fn(&Value, &str) -> bool) -> Result<bool, String> {
+        let mut running = state.runs.values().flat_map(|run| &run.chat.messages);
+        let mut queued = state.queues.values().flatten();
+        Ok(running.any(|m| shown(m, path))
+            || queued.any(|q| shown(&json!(q), path))
+            || self.store.messages_with(path)?.iter().flatten().any(|m| shown(m, path)))
+    }
+}
+
+/// Commands that never ask can do anything, just like the bypass mode phones may not pick.
+fn check_can(can: &Can) -> Result<(), String> {
+    if can.run == Leave::Yes {
+        return Err("Running commands without asking can only be allowed on the PC.".into());
+    }
+    Ok(())
+}
+
+/// For parts of the app that work on chats by themselves, such as overnight mode.
+#[allow(dead_code)]
+impl Hub {
+    /// Every chat, and whether it is working on a reply.
+    pub fn chats(&self) -> Result<Vec<(ConversationMeta, bool)>, String> {
+        let state = self.state.lock().unwrap();
+        let running = |meta: ConversationMeta| {
+            let running = state.runs.contains_key(&meta.id);
+            (meta, running)
+        };
+        Ok(self.store.list()?.into_iter().map(running).collect())
+    }
+
+    /// Every event clients get, for the app's own use. `TurnEnded` carries the finished
+    /// reply, and `PermissionRequest` arrives inside `TurnEvents`.
+    pub fn listen(&self) -> UnboundedReceiver<ServerEvent> {
+        let (sender, events) = unbounded_channel();
+        self.state.lock().unwrap().links.push((Client::Host, Link::Host(sender)));
+        events
+    }
+
+    pub fn broadcast(&self, event: ServerEvent) {
+        self.state.lock().unwrap().emit(event);
+    }
+
+    pub fn overnight(&self) -> Result<&Arc<crate::overnight::Overnight>, String> {
+        self.overnight.get().ok_or("Overnight mode is not ready yet.".into())
+    }
+
+    /// Tells everyone how the night stands, including clients that connect later.
+    pub fn show_overnight(&self, night: Option<Value>) {
+        let state = &mut *self.state.lock().unwrap();
+        state.overnight = night.clone();
+        state.emit(ServerEvent::Overnight { state: night });
+    }
+
+    /// Passes text to the reply being written, which reads it at its next step.
+    pub fn note(&self, id: &str, text: &str) {
+        if let Some(run) = self.state.lock().unwrap().runs.get(id) {
+            let _ = run.notes.send(text.into());
+        }
+    }
+
+    pub fn set_pace(&self, id: &str, pace: &str) -> Result<(), String> {
+        self.change(id, |meta| {
+            meta.pace = pace.into();
+            Ok(())
+        })?;
+        pace::apply(&self.store.settings()?, Some((id, pace)));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::providers::fake::{EDITED, FakeProvider};
+    use crate::setup::Loadout;
+    use tokio::time::timeout;
+
+    pub fn hub() -> Arc<Hub> {
+        let images = std::env::temp_dir().join(format!("clankergui-test-{}", random::<8>()));
+        let store = Store::open(Path::new(":memory:")).unwrap();
+        Hub::new(store, ProviderRegistry(vec![Arc::new(FakeProvider)]), std::env::temp_dir(), images)
+    }
+
+    pub fn options() -> ChatOptions {
+        ChatOptions {
+            provider: "fake".into(),
+            model: "default".into(),
+            mode: "manual".into(),
+            pace: "balanced".into(),
+            setup: None,
+            cwd: None,
+        }
+    }
+
+    fn draft(text: &str, attachments: &[&str]) -> Draft {
+        Draft { text: text.into(), attachments: attachments.iter().map(|a| a.to_string()).collect() }
+    }
+
+    fn say(hub: &Arc<Hub>, text: &str, client: Client) {
+        hub.send("c".into(), draft(text, &[]), Some(options()), client).unwrap();
+    }
+
+    fn phone(id: &str) -> Client {
+        Client::Phone(id.into())
+    }
+
+    /// Every event up to and including the first that matches.
+    async fn until(
+        events: &mut UnboundedReceiver<ServerEvent>,
+        matches: impl Fn(&ServerEvent) -> bool,
+    ) -> Vec<ServerEvent> {
+        let mut seen = vec![];
+        while !seen.last().is_some_and(&matches) {
+            let next = timeout(Duration::from_secs(5), events.recv()).await;
+            seen.push(next.expect("the event should come").unwrap());
+        }
+        seen
+    }
+
+    fn asks(event: &ServerEvent) -> bool {
+        matches!(event, ServerEvent::TurnEvents { events, .. }
+            if events.iter().any(|e| matches!(e, ProviderEvent::PermissionRequest { .. })))
+    }
+
+    #[tokio::test]
+    async fn queued_messages_run_in_order_and_clients_can_follow_along() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "ask first", Client::Desktop);
+        say(&hub, "second", phone("p"));
+        say(&hub, "not this", Client::Desktop);
+        say(&hub, "third", Client::Desktop);
+        let unwanted = hub.state.lock().unwrap().queues["c"][1].id.clone();
+        hub.remove_queued("c", &unwanted);
+        let mut seen = until(&mut events, asks).await;
+        let request = hub.state.lock().unwrap().runs["c"].state.permissions[0].clone();
+        assert_eq!((&request["id"], request.get("type")), (&json!("p"), None));
+
+        // A chat fetched now holds every batch up to its seq, and later batches complete it.
+        let fetched = hub.conversation("c").unwrap();
+        hub.answer("c", "p".into(), Decision::Allow, None);
+        for _ in 0..3 {
+            seen.extend(until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await);
+        }
+        let (mut messages, mut late, mut last_seq) = (vec![], fetched.chat.messages.last().unwrap().clone(), 0);
+        for event in seen {
+            match event {
+                ServerEvent::TurnStarted { user, reply, .. } => messages.extend(user.into_iter().chain([reply])),
+                ServerEvent::TurnEvents { seq, events, .. } => {
+                    assert_eq!(seq, last_seq + 1);
+                    last_seq = seq;
+                    events.iter().for_each(|e| apply_event(messages.last_mut().unwrap(), e));
+                    if seq > fetched.seq && messages.len() == 2 {
+                        events.iter().for_each(|e| apply_event(&mut late, e));
+                    }
+                }
+                ServerEvent::TurnEnded { reply, .. } => assert_eq!(messages.last(), Some(&reply)),
+                _ => {}
+            }
+        }
+        assert_eq!(late, messages[1]);
+        let texts: Vec<_> = messages.iter().map(message_text).collect();
+        assert_eq!(texts, ["ask first", "ask first", "second", "second", "third", "third"]);
+        let chat = hub.store.get("c").unwrap();
+        assert_eq!(chat.messages, messages);
+        assert_eq!((chat.meta.title.as_str(), chat.meta.session_id.as_deref()), ("ask first", Some("s1")));
+        assert!(hub.state.lock().unwrap().queues.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_turn_cut_short_returns_each_clients_queue() {
+        for cut_by in ["stopping", "failing"] {
+            let hub = hub();
+            let mut events = hub.listen();
+            say(&hub, "ask fail", Client::Desktop);
+            until(&mut events, asks).await;
+            let queue = |text, attachments, client| hub.send("c".into(), draft(text, attachments), None, client).unwrap();
+            queue(" one ", &["a", "b"], Client::Desktop);
+            queue("two", &[], phone("p"));
+            queue("", &["b", "c"], Client::Desktop);
+            queue("four", &[], Client::Desktop);
+            queue("from the app", &[], Client::Host);
+            match cut_by {
+                "stopping" => hub.stop("c"),
+                _ => hub.answer("c", "p".into(), Decision::Allow, None),
+            }
+            let seen = until(&mut events, |e| matches!(e, ServerEvent::Queue { items, .. } if items.is_empty())).await;
+            let returned = seen.into_iter().filter_map(|event| match event {
+                ServerEvent::QueueReturned { client, draft, .. } => Some((client, draft.text, draft.attachments.join(""))),
+                _ => None,
+            });
+            let expected = [("desktop", "one\n\nfour", "abc"), ("p", "two", "")];
+            let expected = expected.map(|(client, text, paths)| (client.into(), text.into(), paths.into()));
+            assert_eq!(returned.collect::<Vec<_>>(), expected, "{cut_by}");
+
+            // Neither was connected, so each gets its own when it comes back.
+            let received = Arc::new(Mutex::new(vec![]));
+            let channel = |name: &'static str| {
+                let received = received.clone();
+                Channel::new(move |body| {
+                    received.lock().unwrap().push((name, body.deserialize::<Value>().unwrap()["type"].clone()));
+                    Ok(())
+                })
+            };
+            assert_eq!(hub.connect_desktop(channel("first")).unwrap().client, "desktop");
+            assert_eq!(*received.lock().unwrap(), [("first", json!("queueReturned"))]);
+            assert!(matches!(&hub.state.lock().unwrap().unclaimed[..], [(client, _)] if *client == phone("p")));
+
+            // A reloaded window replaces the one before it.
+            hub.connect_desktop(channel("second")).unwrap();
+            hub.rename("c", "New".into()).unwrap();
+            assert_eq!(received.lock().unwrap()[1..], [("second", json!("chat"))]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_can_say_what_to_do_instead() {
+        let long = "é".repeat(MAX_REASON + 5);
+        for (decision, message, heard) in [
+            (Decision::Deny, Some("use npm".to_string()), Some("use npm")),
+            (Decision::Deny, Some(long.clone()), Some(&long["é".len() * 5..])),
+            (Decision::Deny, Some(" ".into()), None),
+            (Decision::Allow, Some("use npm".into()), None),
+        ] {
+            let hub = hub();
+            let mut events = hub.listen();
+            say(&hub, "ask", Client::Desktop);
+            until(&mut events, asks).await;
+            hub.answer("c", "p".into(), decision, message);
+            until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+            let reply = message_text(&hub.store.get("c").unwrap().messages[1]);
+            assert_eq!(reply, format!("ask{}", heard.unwrap_or_default()));
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_follows_the_deletion_of_a_running_chat() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "wait", Client::Desktop);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEvents { .. })).await;
+        hub.delete("c").await.unwrap();
+        until(&mut events, |e| matches!(e, ServerEvent::ChatDeleted { .. })).await;
+        tokio::time::sleep(FLUSH_EVERY * 4).await;
+        assert!(events.try_recv().is_err());
+        assert!(hub.store.find("c").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn turns_from_outside_run_like_any_other() {
+        let hub = hub();
+        assert!(hub.outside_turn("c", None).is_none());
+        let mut events = hub.listen();
+        say(&hub, "hi", Client::Desktop);
+        assert!(hub.outside_turn("c", None).is_none());
+        let ended = |e: &ServerEvent| matches!(e, ServerEvent::TurnEnded { .. });
+        until(&mut events, ended).await;
+
+        let (sink, control) = hub.outside_turn("c", Some("from my phone".into())).unwrap();
+        say(&hub, "next", Client::Desktop);
+        sink(ProviderEvent::TextDelta { text: "ok".into(), parent_id: None });
+        hub.state.lock().unwrap().set_remote_link("c", Some("https://claude.ai/x".into()));
+        sink(ProviderEvent::Done { summary: TurnSummary::default() });
+        let seen = until(&mut events, ended).await;
+        assert!(seen.iter().any(|e| matches!(e, ServerEvent::RemoteLink { url: Some(_), .. })));
+        assert_eq!(hub.state.lock().unwrap().remote_links["c"], "https://claude.ai/x");
+        until(&mut events, ended).await;
+
+        let (sink, _) = hub.outside_turn("c", None).unwrap();
+        drop((sink, control));
+        until(&mut events, ended).await;
+        let messages = hub.store.get("c").unwrap().messages;
+        let texts: Vec<_> = messages.iter().map(message_text).collect();
+        assert_eq!(texts, ["hi", "hi", "from my phone", "ok", "next", "next", ""]);
+        assert!(messages[6]["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn options_and_history_carry_over() {
+        let hub = hub();
+        let mut events = hub.listen();
+        hub.send("c".into(), draft("look", &["C:\\a.txt", "C:\\b.PNG"]), Some(options()), Client::Desktop).unwrap();
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        let chat = hub.store.get("c").unwrap();
+        assert_eq!(message_text(&chat.messages[1]), "look\n\nAttached:\n- C:\\a.txt\n- C:\\b.PNG");
+        hub.set_options("c", ChatOptions { pace: "quiet".into(), ..options() }, &Client::Desktop).unwrap();
+        assert_eq!(hub.store.get("c").unwrap().meta.session_id.as_deref(), Some("s1"));
+        hub.set_options("c", ChatOptions { provider: "other".into(), ..options() }, &Client::Desktop).unwrap();
+        assert_eq!(hub.store.get("c").unwrap().meta.session_id, None);
+    }
+
+    #[tokio::test]
+    async fn a_setup_is_told_once_and_phones_cannot_loosen_it() {
+        let hub = hub();
+        let mut events = hub.listen();
+        let with = |run, publish| {
+            let can = Can { run, publish, ..Default::default() };
+            ChatOptions { setup: Some(ChatSetup { note: "n".into(), can, ..Default::default() }), ..options() }
+        };
+        let careful = with(Leave::Ask, Leave::No);
+        hub.send("c".into(), draft("one", &[]), Some(careful.clone()), phone("p")).unwrap();
+        hub.send("c".into(), draft("two", &[]), None, Client::Desktop).unwrap();
+        for _ in 0..2 {
+            until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        }
+        let messages = hub.store.get("c").unwrap().messages;
+        assert!(messages[0]["setup"].as_str().unwrap().starts_with("Good to know: n"));
+        assert_eq!((messages[2].get("setup"), message_text(&messages[2])), (None, "two".into()));
+
+        assert!(hub.set_options("c", careful.clone(), &phone("p")).is_ok());
+        for looser in [options(), with(Leave::Ask, Leave::Yes)] {
+            assert!(hub.set_options("c", looser, &phone("p")).is_err());
+        }
+        let start = |client| hub.send("d".into(), draft("hi", &[]), Some(with(Leave::Yes, Leave::No)), client);
+        assert!(start(phone("p")).is_err() && start(Client::Desktop).is_ok());
+
+        let loadout = |id: &str, name: &str, options: ChatOptions, cwd: Option<&str>| {
+            let (setup, cwd) = (options.setup.unwrap(), cwd.map(String::from));
+            Loadout { id: id.into(), name: name.into(), cwd, pace: "quiet".into(), setup }
+        };
+        let save = |loadouts: &[Loadout], client: Client| {
+            hub.save_settings(Settings { loadouts: loadouts.to_vec(), provider: "fake".into(), ..Default::default() }, &client)
+        };
+        let free = loadout("1", "Free", with(Leave::Yes, Leave::Yes), Some("C:\\pc"));
+        save(std::slice::from_ref(&free), Client::Desktop).unwrap();
+        let renamed = Loadout { name: "New".into(), ..free.clone() };
+        save(&[renamed, loadout("2", "Mine", careful.clone(), None)], phone("p")).unwrap();
+        assert_eq!(hub.store.settings().unwrap().loadouts.len(), 2);
+        for refused in [loadout("3", "x", with(Leave::Yes, Leave::No), None), loadout("1", "x", careful, Some("C:\\"))] {
+            assert!(save(&[refused], phone("p")).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn files_in_a_running_chat_count_before_they_are_saved() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "edit ask", Client::Desktop);
+        until(&mut events, asks).await;
+        assert!(hub.store.messages_with(EDITED).unwrap().is_empty());
+        assert!(hub.check_file(EDITED, crate::conversation::has_change).is_ok());
+        assert!(hub.check_file(EDITED, has_attachment).is_err());
+        assert!(hub.check_file(&EDITED.to_lowercase(), crate::conversation::has_change).is_err());
+    }
+}

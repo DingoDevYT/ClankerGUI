@@ -1,0 +1,96 @@
+# ClankerGUI
+
+A Windows desktop app for Claude Code, with an Android app that controls it from anywhere.
+
+![A chat in ClankerGUI, with helpers on the conveyor above the typing bar](docs/desktop.png)
+
+## Download
+
+**[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** and open it. It installs, puts ClankerGUI on your desktop and Start menu, and starts it. Later versions are one click too: **Settings → Check for updates**. Your chats stay.
+
+- It is not signed, so Windows may say it protected your PC. Choose **More info**, then **Run anyway**.
+- You need Windows 10 or 11 and [Claude Code](https://code.claude.com/docs/en/setup), signed in with your own account. If it is missing, the app shows how to get it.
+
+**[Download for Android](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk)** (Android 10 or newer) if you want your chats on your phone too:
+
+1. Install [Tailscale](https://tailscale.com/download) on the PC and the phone, signed in to the same account. At home, your own Wi-Fi works without it.
+2. In ClankerGUI on the PC, open **Settings → Phone**, switch on **ClankerGUI app on your phone** and choose **Pair a phone**. If Windows Firewall asks, allow it on private networks.
+3. Scan the code inside the phone app.
+
+This is an early version. The phone app has not been tried on many phones yet.
+
+## What it does
+
+- Many chats at once, grouped by project. Every helper Claude sends out stays in view.
+- Permission requests you can answer on the PC or the phone, and a permission level for each chat.
+- A setup screen for new chats, which you can skip: the kind of job, skills and tools, and how hard to work. Save your choices as loadouts.
+- Processor and memory limits for what Claude runs, enforced by Windows.
+- Overnight mode, which stops at a time or a usage limit and writes a morning report.
+- Styles: nine built in, or describe your own and watch the app change.
+
+![Picking a style, and making your own](docs/styles.png)
+
+ClankerGUI is not made by or connected with Anthropic. It runs the `claude` command on your PC with the login that command already has.
+
+## Build it yourself
+
+You need [Node.js](https://nodejs.org) and what [Tauri needs on Windows](https://tauri.app/start/prerequisites/).
+
+```
+npm install
+npm run tauri dev      # run with live reload
+npm run tauri build    # app and installer in src-tauri/target/release
+npm test               # interface tests
+cd src-tauri && cargo test
+```
+
+The Android app is in `android`. It needs JDK 17 in `JAVA_HOME`, the Android SDK, and a signing key of your own: `android/release.jks` with the alias `clankergui`, and its password in `android/keystore.properties` as `password=…`. Then run `gradlew.bat assembleRelease`. Keep both files safe and private, because without them no update can install over the version on your phone.
+
+## Publish a new version
+
+Commit your changes, then:
+
+```
+npm run release 0.2.0 "What is new"
+```
+
+It tests, builds and signs that version and puts it in the repo's releases, where **Check for updates** finds it. `src-tauri/updater.key` signs updates. Keep it safe and private: whoever has it can update everyone's app, and without it nobody's app accepts another update.
+
+In a fork, make your own key with `npx tauri signer generate -w src-tauri/updater.key`, put its public half in `src-tauri/tauri.conf.json`, and change the repo's name there and in `scripts/release.mjs`.
+
+## How it fits together
+
+`src-tauri/src/hub.rs` owns every chat: it runs turns, queues messages, saves, and tells every screen what happened. The desktop window and paired phones are equal clients of it. [docs/remote.md](docs/remote.md) lists the commands, the events and the rules phones are held to.
+
+| Path | What it holds |
+| --- | --- |
+| `src-tauri/src/hub.rs` | Chats, running turns, queues, connected screens |
+| `src-tauri/src/providers/mod.rs` | The `Provider` trait, the events every provider sends, and the registry |
+| `src-tauri/src/providers/claude_cli.rs` | Runs `claude`, keeps its process warm, translates its output, Claude's own Remote Control |
+| `src-tauri/src/remote.rs` | The server for phones: pairing, sign-in, what a phone may do |
+| `src-tauri/src/pace.rs`, `job.rs` | Pace: what Claude is told, and the processor and memory limits Windows enforces |
+| `src-tauri/prompts/` | The words Claude gets on top of its own instructions, for every chat and for each pace |
+| `src-tauri/src/setup.rs` | What the setup screen decides: the brief Claude gets, and the permissions it is held to |
+| `src-tauri/src/overnight.rs`, `report.rs` | Overnight mode and the morning report |
+| `src-tauri/src/styles.rs`, `src/styles/` | Styles: the ready-made ones, the file format, and the brief for making your own |
+| `src-tauri/src/store.rs` | Chats and settings in SQLite, in `%APPDATA%\com.clankergui.desktop` |
+| `src/lib/store.ts` | App state and everything the interface can do |
+| `src/lib/transport.ts` | How the interface reaches the hub, on the PC and on a phone |
+| `src/lib/tools.ts` | How each tool is named, its icon, and which form Clank takes |
+| `src/mascot/forms.ts` | Clank's forms, as plain coordinates |
+| `src/styles.css` | Colours for both themes, and text styles |
+| `src/styles/spec.ts` | Everything a style can say. The checks, the picker and the brief for Claude (`guide.md`) are made from it |
+| `src/styles/presets` | The built-in styles, in the same files as anyone's own |
+| `src/styles/sheet.ts`, `safe.css` | What keeps a style away from permission requests, Settings and the way back |
+| `src-tauri/installer.nsh` | Makes the installer one click |
+| `scripts/release.mjs` | Publishes a new version |
+| `src-tauri/src/styles.rs` | Style folders, their history, and the add-on pages |
+| `android/` | The phone app: pairing, alerts with "Allow once", and the interface itself |
+
+## Adding a provider
+
+Implement `Provider` in a new file under `src-tauri/src/providers`, then swap it in for the matching `PlannedProvider` in `ProviderRegistry::new`. Providers without sessions of their own can use `TurnRequest::history`.
+
+## Adding a form for Clank
+
+Add an entry to `forms` with a visor and up to nine plates. Anything can then use it with `<Mascot form="name" />`.

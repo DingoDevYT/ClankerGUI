@@ -1,0 +1,96 @@
+import { TINT_COUNT, tintColor } from "../mascot/engine";
+import type { FormName } from "../mascot/forms";
+import type { useApp } from "./store";
+import { describeTool, statusLine, thinkingLook } from "./tools";
+import type { HelperInfo, Message, Part, ToolPart } from "./types";
+
+type AppState = ReturnType<typeof useApp.getState>;
+
+export interface Look {
+  form: FormName;
+  text: string;
+}
+
+export interface Helper extends HelperInfo {
+  id: string;
+  tint: number;
+  prompt: string;
+  report: string;
+  /** Everything it wrote and ran, in order. */
+  parts: Part[];
+  steps: ToolPart[];
+}
+
+/** The same chat always gets the same colour. */
+export const tintFor = (id: string) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % TINT_COUNT;
+
+export function findHelpers(parts: Part[], chatId: string): Helper[] {
+  const own = tintFor(chatId);
+  return parts
+    .filter((p): p is ToolPart & { helper: HelperInfo } => p.type === "tool" && !!p.helper)
+    .map(({ id, helper, input, output }, i) => {
+      const mine = parts.filter((p) => p.parentId === id);
+      return {
+        ...helper,
+        id,
+        // Skips the chat's own colour, so Clank is never mistaken for one of them.
+        tint: (own + 1 + (i % (TINT_COUNT - 1))) % TINT_COUNT,
+        prompt: typeof input?.prompt === "string" ? input.prompt : "",
+        report: helper.endedAt ? (output ?? "") : "",
+        parts: mine,
+        steps: mine.filter((p) => p.type === "tool"),
+      };
+    });
+}
+
+export function helperLook(helper: Helper, cwd: string | null): Look {
+  if (helper.outcome === "failed") return { form: "heap", text: "Hit a problem" };
+  if (helper.outcome === "stopped") return { form: "crate", text: "Stopped" };
+  if (helper.endedAt) return { form: "mug", text: "Done" };
+  const busy = helper.steps.findLast((s) => s.output === undefined && !s.helper);
+  if (busy) {
+    const look = describeTool(busy.name, busy.input, cwd);
+    return { form: look.form, text: statusLine(look) };
+  }
+  const writing = helper.parts.at(-1)?.type === "text";
+  return writing ? { form: "pencil", text: "Writing" } : { form: thinkingLook.form, text: thinkingLook.doing };
+}
+
+/** Helpers still at work on a reply. */
+export const countHelpers = (reply?: Message) =>
+  reply?.parts.filter((p) => p.type === "tool" && p.helper && !p.helper.endedAt).length ?? 0;
+
+/** Null for chats without a folder, which stay grey. */
+export const projectColor = (cwd: string | null) => (cwd ? tintColor(tintFor(cwd.toLowerCase())) : null);
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function replyLook(reply: Message, status: string | null, cwd: string | null): Look {
+  const own = reply.parts.filter((p) => !p.parentId);
+  const busy = own.findLast((p) => p.type === "tool" && p.output === undefined && !p.helper);
+  if (busy?.type === "tool") {
+    const look = describeTool(busy.name, busy.input, cwd);
+    return { form: look.form, text: statusLine(look) };
+  }
+  const working = countHelpers(reply);
+  if (working) return { form: "robot", text: `${plural(working, "helper")} working` };
+  if (status) return { form: "gear", text: status };
+  return own.at(-1)?.type === "text" ? { form: "pencil", text: "Writing" } : { form: "gear", text: "Thinking" };
+}
+
+/** What a chat's Clank is doing right now, wherever he is drawn. */
+export function chatLook(s: AppState, id: string): Look {
+  const chat = s.open[id];
+  const run = s.runs[id];
+  const last = chat?.messages.at(-1);
+  if (run?.permissions.length) return { form: "padlock", text: "Needs your permission" };
+  if (run && last) return replyLook(last, run.status, chat.cwd);
+  if (run) return { form: "gear", text: "Working" };
+  if (last?.error) return { form: "heap", text: s.unread[id] ? "Something went wrong" : "" };
+  return s.unread[id] ? { form: "star", text: "Finished" } : { form: "robot", text: "" };
+}
+
+export function duration(ms: number) {
+  const seconds = Math.max(1, Math.round(ms / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}

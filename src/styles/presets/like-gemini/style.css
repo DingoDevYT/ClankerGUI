@@ -1,0 +1,50 @@
+[data-part="question"] {
+  font-size: 2.25rem;
+  font-weight: 450;
+}
+
+/* The glow sits behind the message box, low in the middle. */
+[data-part="fresh"] {
+  background: radial-gradient(38rem 20rem at 50% 58%, #a8c7fa99, #d3e3fd55 55%, transparent 75%);
+}
+
+[data-theme="dark"] [data-part="fresh"] {
+  background: radial-gradient(38rem 20rem at 50% 58%, #1f4fa388, #123067 45%, transparent 75%);
+}
+
+[data-part="bubble"] {
+  border-radius: 1.5rem 0.25rem 1.5rem 1.5rem;
+}
+
+[data-part="message-box"] {
+  border-radius: 2rem;
+  --shadow: 0 2px 12px rgb(0 0 0 / 0.1);
+}
+
+[data-theme="light"] [data-part="message-box"] {
+  border: 1px solid var(--line);
+}
+
+:is([data-part="send"], [data-part="stop"]) {
+  border-radius: 50%;
+}
+
+:is([data-part="chat"], [data-part="new-chat"]) {
+  border-radius: 1.25rem;
+}
+
+[data-part="chat"][data-on] {
+  background: #d3e3fd;
+}
+
+[data-theme="dark"] [data-part="chat"][data-on] {
+  background: #1f3760;
+}
+
+[data-part="chat-title"] {
+  font-weight: 450;
+}
+
+[data-part="code"] {
+  background: var(--sidebar);
+}

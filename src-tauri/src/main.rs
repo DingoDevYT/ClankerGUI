@@ -1,0 +1,355 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod conversation;
+mod hub;
+mod images;
+mod job;
+mod overnight;
+mod pace;
+mod providers;
+mod remote;
+mod report;
+mod setup;
+mod store;
+mod styles;
+mod util;
+
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+
+use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot};
+use overnight::{Overnight, Plan, UsageWindow};
+use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus};
+use remote::{Pairing, Remote, RemoteStatus};
+use report::Report;
+use store::{Settings, Store};
+use styles::{ADDON_HEADERS, Styles};
+use tauri::{
+    AppHandle, Manager, RunEvent, State,
+    http::Response,
+    ipc::{Channel, InvokeBody, Request},
+};
+use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// Previews run model-written HTML: scripts and styles may come from common CDNs, but
+/// the page gets no network requests of its own and no access to the app.
+const PREVIEW_CSP: &str = "default-src 'none'; \
+    script-src 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; \
+    style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://fonts.googleapis.com; \
+    font-src data: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://fonts.gstatic.com; \
+    img-src data: blob:; media-src data: blob:; sandbox allow-scripts";
+/// Holds previews to the same hosts for WebRTC and early connections, which the policy above leaves out.
+const PREVIEW_CONNECTIONS: &str = "(\"https://cdnjs.cloudflare.com/*\" \"https://cdn.jsdelivr.net/*\" \"https://unpkg.com/*\" \
+    \"https://fonts.googleapis.com/*\" \"https://fonts.gstatic.com/*\")";
+
+#[tauri::command(async)]
+fn connect(hub: State<Arc<Hub>>, events: Channel<ServerEvent>) -> Result<Snapshot, String> {
+    hub.connect_desktop(events)
+}
+
+#[tauri::command]
+async fn provider_status(hub: State<'_, Arc<Hub>>, provider: String) -> Result<ProviderStatus, String> {
+    hub.provider_status(&provider).await
+}
+
+#[tauri::command]
+async fn provider_catalog(hub: State<'_, Arc<Hub>>, provider: String, cwd: String) -> Result<Catalog, String> {
+    hub.provider_catalog(&provider, &cwd).await
+}
+
+#[tauri::command(async)]
+fn get_conversation(hub: State<Arc<Hub>>, id: String) -> Result<FetchedConversation, String> {
+    hub.conversation(&id)
+}
+
+#[tauri::command(async)]
+fn send_message(hub: State<Arc<Hub>>, request: SendRequest) -> Result<(), String> {
+    hub.send(request.conversation_id, request.draft, Some(request.options), Client::Desktop)
+}
+
+#[tauri::command(async)]
+fn remove_queued(hub: State<Arc<Hub>>, conversation_id: String, item_id: String) {
+    hub.remove_queued(&conversation_id, &item_id);
+}
+
+#[tauri::command(async)]
+fn stop_message(hub: State<Arc<Hub>>, conversation_id: String) {
+    hub.stop(&conversation_id);
+}
+
+#[tauri::command(async)]
+fn answer_permission(
+    hub: State<Arc<Hub>>,
+    conversation_id: String,
+    request_id: String,
+    decision: Decision,
+    message: Option<String>,
+) {
+    hub.answer(&conversation_id, request_id, decision, message);
+}
+
+#[tauri::command(async)]
+fn set_chat_options(hub: State<Arc<Hub>>, conversation_id: String, options: ChatOptions) -> Result<(), String> {
+    hub.set_options(&conversation_id, options, &Client::Desktop)
+}
+
+#[tauri::command(async)]
+fn rename_conversation(hub: State<Arc<Hub>>, id: String, title: String) -> Result<(), String> {
+    hub.rename(&id, title)
+}
+
+#[tauri::command]
+async fn delete_conversation(hub: State<'_, Arc<Hub>>, id: String) -> Result<(), String> {
+    hub.delete(&id).await
+}
+
+#[tauri::command(async)]
+fn save_settings(hub: State<Arc<Hub>>, settings: Settings) -> Result<(), String> {
+    hub.save_settings(settings, &Client::Desktop)
+}
+
+#[tauri::command(async)]
+fn save_image(hub: State<Arc<Hub>>, request: Request) -> Result<PathBuf, String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected image data.".into());
+    };
+    hub.save_image(bytes)
+}
+
+fn image_url(path: &Path) -> Option<String> {
+    images::load(path).map(|(kind, data)| format!("data:{kind};base64,{data}"))
+}
+
+#[tauri::command(async)]
+fn image_data(path: PathBuf) -> Option<String> {
+    image_url(&path)
+}
+
+/// For previewing a page Claude wrote; the size limit keeps a wrong path from filling memory.
+fn read_text(path: &Path) -> Result<String, String> {
+    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > 5_000_000 {
+        return Err("That file is too large to preview.".into());
+    }
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tauri::command(async)]
+fn read_text_file(path: PathBuf) -> Result<String, String> {
+    read_text(&path)
+}
+
+#[tauri::command(async)]
+fn set_preview(hub: State<Arc<Hub>>, html: String) -> String {
+    format!("http://preview.localhost/{}", hub.add_preview(html))
+}
+
+#[tauri::command(async)]
+fn styles(hub: State<Arc<Hub>>, styles: State<Arc<Styles>>, action: styles::Action) -> Result<serde_json::Value, String> {
+    styles.run(&hub, action, &Client::Desktop)
+}
+
+#[tauri::command]
+async fn set_remote_control(
+    hub: State<'_, Arc<Hub>>,
+    conversation_id: String,
+    enabled: bool,
+) -> Result<Option<String>, String> {
+    hub.set_remote_control(&conversation_id, Some(enabled)).await
+}
+
+#[tauri::command]
+async fn follow_remote_setting(hub: State<'_, Arc<Hub>>) -> Result<(), String> {
+    hub.follow_remote_setting().await
+}
+
+#[tauri::command]
+async fn usage(hub: State<'_, Arc<Hub>>) -> Result<Vec<UsageWindow>, String> {
+    hub.overnight()?.usage().await
+}
+
+#[tauri::command]
+async fn overnight_start(hub: State<'_, Arc<Hub>>, plan: Plan) -> Result<(), String> {
+    hub.overnight()?.start(plan).await
+}
+
+#[tauri::command]
+async fn overnight_end(hub: State<'_, Arc<Hub>>, report: bool) -> Result<(), String> {
+    hub.overnight()?.end(report);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn morning_reports(hub: State<Arc<Hub>>) -> Result<Vec<Report>, String> {
+    Ok(hub.overnight()?.reports())
+}
+
+#[tauri::command(async)]
+fn remote_status(remote: State<Arc<Remote>>) -> Result<RemoteStatus, String> {
+    remote.status()
+}
+
+#[tauri::command]
+async fn remote_enable(
+    remote: State<'_, Arc<Remote>>,
+    enabled: bool,
+    address: Option<String>,
+) -> Result<RemoteStatus, String> {
+    remote.enable(enabled, address).await
+}
+
+#[tauri::command(async)]
+fn remote_pair(remote: State<Arc<Remote>>) -> Result<Pairing, String> {
+    remote.pair()
+}
+
+#[tauri::command(async)]
+fn remote_revoke(remote: State<Arc<Remote>>, id: String) -> Result<RemoteStatus, String> {
+    remote.revoke(&id)
+}
+
+async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    updater.check().await.map_err(|e| format!("Could not check for updates: {e}"))
+}
+
+/// The version waiting in the repo, or nothing if this is the newest.
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<Option<String>, String> {
+    Ok(find_update(&app).await?.map(|update| update.version))
+}
+
+/// Starts the installer of the newest version, which opens the app again once it is done.
+#[tauri::command]
+async fn update_install(app: AppHandle, hub: State<'_, Arc<Hub>>) -> Result<(), String> {
+    let update = find_update(&app).await?.ok_or("This is the newest version.")?;
+    let installer = update.download(|_, _| {}, || {}).await.map_err(|e| format!("Could not download the update: {e}"))?;
+    // Installing ends the app at once, without `RunEvent::Exit`.
+    hub.save_running();
+    update.install(installer).map_err(|e| format!("Could not start the update: {e}"))
+}
+
+/// Which file of the web app a phone's request means, or None if it tries to leave the folder.
+fn asset_path(path: &str) -> Option<&str> {
+    let path = path.trim_start_matches('/');
+    let inside = Path::new(path).components().all(|c| matches!(c, Component::Normal(_)));
+    let is_file = path.rsplit('/').next().is_some_and(|name| name.contains('.'));
+    inside.then_some(if is_file { path } else { "index.html" })
+}
+
+fn asset(app: &AppHandle, path: &str) -> Option<(Vec<u8>, String)> {
+    let path = asset_path(path)?;
+    let asset = app.asset_resolver().get(path.into())?;
+    // Tauri answers with the start page, the only file with a CSP, when there is no such file.
+    if asset.csp_header.is_some() && path != "index.html" {
+        return None;
+    }
+    let manifest = path.ends_with(".webmanifest");
+    Some((asset.bytes, if manifest { "application/manifest+json".into() } else { asset.mime_type }))
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .register_uri_scheme_protocol("preview", |context, request| {
+            let path = request.uri().path().trim_start_matches('/');
+            if let Some(id) = path.strip_prefix("addon/") {
+                let page = context.app_handle().state::<Arc<Styles>>().page(id).unwrap_or_default();
+                let start = Response::builder();
+                let response = ADDON_HEADERS.iter().fold(start, |response, (name, value)| response.header(*name, *value));
+                return response.body(page.into_bytes()).expect("add-on headers are valid");
+            }
+            let hub = context.app_handle().state::<Arc<Hub>>();
+            let html = hub.preview(path);
+            Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Content-Security-Policy", PREVIEW_CSP)
+                .header("Connection-Allowlist", PREVIEW_CONNECTIONS)
+                .header("Cache-Control", "no-store")
+                .body(html.unwrap_or_default().into_bytes())
+                .expect("preview headers are valid")
+        })
+        .setup(|app| {
+            let data = app.path().app_data_dir()?;
+            let workspace = data.join("workspace");
+            let images = data.join("images");
+            fs::create_dir_all(&workspace)?;
+            fs::create_dir_all(&images)?;
+            let store = Store::open(&data.join("clankergui.db"))?;
+            let hub = Hub::new(store, ProviderRegistry::new(), workspace, images);
+            let styles = Styles::new(data.join("styles"));
+            let handle = app.handle().clone();
+            let remote = Remote::new(hub.clone(), styles.clone(), Box::new(move |path| asset(&handle, path)));
+            let shared = hub.clone();
+            // Being out of reach is shown in Settings; it should not hold up the app.
+            tauri::async_runtime::spawn(async move { shared.follow_remote_setting().await });
+            let overnight = Overnight::open(hub.clone(), &data)?;
+            let _ = hub.overnight.set(overnight.clone());
+            tauri::async_runtime::spawn(overnight.run());
+            app.manage(hub);
+            app.manage(styles);
+            app.manage(remote.clone());
+            tauri::async_runtime::spawn(async move { remote.apply().await });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            provider_status,
+            provider_catalog,
+            get_conversation,
+            send_message,
+            remove_queued,
+            stop_message,
+            answer_permission,
+            set_chat_options,
+            rename_conversation,
+            delete_conversation,
+            save_settings,
+            save_image,
+            image_data,
+            read_text_file,
+            set_preview,
+            styles,
+            set_remote_control,
+            follow_remote_setting,
+            usage,
+            overnight_start,
+            overnight_end,
+            morning_reports,
+            remote_status,
+            remote_enable,
+            remote_pair,
+            remote_revoke,
+            update_check,
+            update_install,
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to start ClankerGUI")
+        .run(|app, event| {
+            if let RunEvent::Exit = event {
+                app.state::<Arc<Hub>>().save_running();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phones_get_only_files_of_the_app() {
+        assert_eq!(asset_path("/"), Some("index.html"));
+        assert_eq!(asset_path("/chats/1"), Some("index.html"));
+        assert_eq!(asset_path("/assets/a.js"), Some("assets/a.js"));
+        for outside in ["/../Cargo.toml", "/assets/..\\..\\Cargo.toml", "/C:/Windows/win.ini", "//server/share/a.txt/../b"] {
+            assert_eq!(asset_path(outside), None, "{outside}");
+        }
+    }
+}

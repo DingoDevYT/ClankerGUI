@@ -1,0 +1,91 @@
+{
+  "format": 1,
+  "name": "Terminal",
+  "author": "ClankerGUI",
+  "description": "One fixed-width font, green on black, and a status line",
+  "from": "clanker",
+  "tokens": {
+    "dark": {
+      "bg": "#0b0f0c",
+      "sidebar": "#0b0f0c",
+      "surface": "#111813",
+      "hover": "#1b271f",
+      "line": "#26362b",
+      "fg": "#c9f2d0",
+      "muted": "#8fc49b",
+      "faint": "#74a680",
+      "accent": "#5cf28a",
+      "accent-ink": "#04210d",
+      "accent-text": "#5cf28a",
+      "bubble": "#0b0f0c",
+      "bubble-ink": "#5cf28a",
+      "danger": "#ff9a8c",
+      "ok": "#5cf28a",
+      "add": "#12301c",
+      "remove": "#3b2020",
+      "code-keyword": "#ffb86c",
+      "code-string": "#a5f28a",
+      "code-number": "#f2d25c",
+      "code-title": "#7fd7ff",
+      "code-type": "#8ff0dc"
+    },
+    "light": {
+      "bg": "#f4f3ea",
+      "sidebar": "#f4f3ea",
+      "surface": "#eae9dc",
+      "hover": "#dcdbca",
+      "line": "#c9c8b5",
+      "fg": "#1b2a1f",
+      "muted": "#3f5544",
+      "faint": "#4f6454",
+      "accent": "#1d6b38",
+      "accent-ink": "#f4f3ea",
+      "accent-text": "#1d6b38",
+      "bubble": "#f4f3ea",
+      "bubble-ink": "#1d6b38",
+      "danger": "#a5281c",
+      "ok": "#1d6b38",
+      "add": "#d5e6cd",
+      "remove": "#f0d5cb",
+      "code-keyword": "#8a4300",
+      "code-string": "#1d6b38",
+      "code-number": "#6f5200",
+      "code-title": "#1b5a86",
+      "code-type": "#0d625a"
+    }
+  },
+  "layout": {
+    "sidebar": "flat",
+    "sidebarWidth": 250,
+    "newChat": "row",
+    "chats": "projects",
+    "chatIcons": "none",
+    "home": "question",
+    "question": "ready",
+    "placeholder": "type a message, or / for commands",
+    "bubbles": "none",
+    "box": "line",
+    "boxPlace": "bottom",
+    "width": 60,
+    "density": "compact",
+    "corners": 0,
+    "textSize": 14,
+    "clank": "off",
+    "conveyor": false
+  },
+  "fonts": {
+    "text": "jetbrains-mono",
+    "code": "jetbrains-mono"
+  },
+  "addons": [
+    {
+      "file": "addons/status.html",
+      "name": "Status line",
+      "slot": "above-message-box",
+      "height": 26,
+      "wants": [
+        "chats"
+      ]
+    }
+  ]
+}

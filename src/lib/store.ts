@@ -1,0 +1,551 @@
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { create } from "zustand";
+import { api } from "./api.ts";
+import { applyEvent } from "./conversation.ts";
+import { applyTheme } from "./theme.ts";
+import { type Link, transport } from "./transport.ts";
+import type {
+  Catalog,
+  ChatOptions,
+  ConversationMeta,
+  Decision,
+  Draft,
+  FetchedConversation,
+  Message,
+  MorningReport,
+  OvernightState,
+  PermissionRequest,
+  ProviderInfo,
+  ProviderStatus,
+  QueuedMessage,
+  RunState,
+  ServerEvent,
+  Settings,
+  Snapshot,
+} from "./types.ts";
+
+export type { Draft };
+
+export interface RawLine {
+  id: number;
+  stream: "stdout" | "stderr";
+  line: string;
+}
+
+export type PanelTab = "preview" | "changes" | "helpers" | "raw";
+
+interface AppState {
+  ready: boolean;
+  /** True on phones and in browsers, which get a smaller set of commands. */
+  remote: boolean;
+  link: Link;
+  settings: Settings;
+  providers: ProviderInfo[];
+  status: ProviderStatus | null;
+  catalogs: Record<string, Catalog>;
+  chats: ConversationMeta[];
+  /** Chats with their messages: those opened here, and every one with a reply being written. */
+  open: Record<string, FetchedConversation>;
+  activeId: string | null;
+  /** What shows while no chat is open. */
+  screen: "home" | "setup" | "fresh";
+  totalMemory: number;
+  /** Choices for the chat that starts with the next message. */
+  fresh: ChatOptions;
+  drafts: Record<string, Draft>;
+  queues: Record<string, QueuedMessage[]>;
+  runs: Record<string, RunState>;
+  unread: Record<string, boolean>;
+  raw: Record<string, RawLine[]>;
+  overnight: OvernightState | null;
+  /** Chats that are in the Claude app right now, with their claude.ai address. */
+  remoteLinks: Record<string, string>;
+  /** Newest first. */
+  reports: MorningReport[];
+  sidebar: boolean;
+  panel: PanelTab | null;
+  artifactId: string | null;
+  helperId: string | null;
+  settingsOpen: boolean;
+  /** A problem with the app itself, shown until dismissed. */
+  problem: string | null;
+}
+
+const NEW = "new";
+const MAX_RAW = 1500;
+const EMPTY: Draft = { text: "", attachments: [] };
+
+export const useApp = create<AppState>()(() => ({
+  ready: false,
+  remote: transport.remote,
+  link: transport.remote ? "connecting" : "online",
+  settings: {
+    theme: "dark",
+    name: "",
+    claudePath: null,
+    defaultCwd: null,
+    provider: "claude-cli",
+    model: "default",
+    mode: "manual",
+    pace: "balanced",
+    remoteControl: false,
+    housePrompt: "",
+    paces: {
+      blitz: { prompt: "", cpu: 75, memory: 75 },
+      balanced: { prompt: "", cpu: 45, memory: 60 },
+      quiet: { prompt: "", cpu: 20, memory: 40 },
+    },
+    totalCpu: 80,
+    loadouts: [],
+    style: "clanker",
+    projectStyles: {},
+    styleGrants: {},
+    styleRevision: 0,
+  },
+  providers: [],
+  status: null,
+  catalogs: {},
+  chats: [],
+  open: {},
+  activeId: null,
+  screen: "home",
+  totalMemory: 0,
+  fresh: { provider: "claude-cli", model: "default", mode: "manual", pace: "balanced", setup: null, cwd: null },
+  drafts: {},
+  queues: {},
+  runs: {},
+  unread: {},
+  raw: {},
+  overnight: null,
+  remoteLinks: {},
+  reports: [],
+  sidebar: true,
+  panel: null,
+  artifactId: null,
+  helperId: null,
+  settingsOpen: false,
+  problem: null,
+}));
+
+const { getState: get, setState: set } = useApp;
+
+const report = (error: unknown) => set({ problem: String(error) });
+const omit = <T>(record: Record<string, T>, key: string) => {
+  const { [key]: _, ...rest } = record;
+  return rest;
+};
+const has = (chats: ConversationMeta[], id: string) => chats.some((c) => c.id === id);
+const newestFirst = (chats: ConversationMeta[]) => [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
+const pickOptions = ({ provider, model, mode, pace, setup, cwd }: ChatOptions): ChatOptions => ({ provider, model, mode, pace, setup, cwd });
+
+export const activeChat = (s: AppState) => (s.activeId ? s.open[s.activeId] : undefined);
+export const chatOptions = (s: AppState): ChatOptions => activeChat(s) ?? s.fresh;
+export const activeRun = (s: AppState) => (s.activeId ? s.runs[s.activeId] : undefined);
+export const activeDraft = (s: AppState) => s.drafts[s.activeId ?? NEW] ?? EMPTY;
+const NO_QUEUE: QueuedMessage[] = [];
+export const activeQueue = (s: AppState) => (s.activeId && s.queues[s.activeId]) || NO_QUEUE;
+export const catalogKey = ({ provider, cwd }: ChatOptions) => `${provider}|${cwd ?? ""}`;
+export const activeCatalog = (s: AppState): Catalog | undefined => s.catalogs[catalogKey(chatOptions(s))];
+
+// Startup and settings
+
+let started = false;
+let client = "";
+
+export async function start() {
+  if (started) return;
+  started = true;
+  addEventListener("hashchange", openLinked);
+  try {
+    // A device that is no longer accepted also forgets the chats it was showing.
+    const link = (now: Link) => set(now === "unpaired" ? { ...useApp.getInitialState(), link: now } : { link: now });
+    await transport.connect({ link, snapshot: receiveSnapshot, event: receive, problem: report });
+  } catch (error) {
+    report(error);
+  }
+}
+
+function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, remoteLinks, totalMemory }: Snapshot) {
+  const old = get();
+  client = id;
+  applyTheme(settings.theme);
+  const deleted = old.activeId && has(old.chats, old.activeId) && !has(chats, old.activeId);
+  const activeId = deleted ? null : old.activeId;
+  const finished = Object.keys(old.runs).filter((run) => !runs[run] && run !== activeId);
+  set({
+    settings,
+    providers,
+    chats: newestFirst(chats),
+    runs,
+    queues,
+    overnight,
+    remoteLinks,
+    totalMemory,
+    activeId,
+    // Events may have been missed, so only the chat on screen stays, until its new copy arrives.
+    open: activeId && old.open[activeId] ? { [activeId]: old.open[activeId] } : {},
+    unread: { ...old.unread, ...Object.fromEntries(finished.map((run) => [run, true])) },
+    problem: null,
+    ready: true,
+    ...(!old.ready && { fresh: pickOptions({ ...settings, setup: null, cwd: settings.defaultCwd }) }),
+  });
+  for (const chat of chats) if (runs[chat.id] || chat.id === activeId) fetchQuietly(chat.id);
+  api.morningReports().then(
+    (reports) => set({ reports }),
+    (error) => console.warn("Could not load the morning reports", error),
+  );
+  if (old.status?.ready) loadCatalog();
+  else checkProvider().catch(report);
+  openLinked();
+}
+
+/** Opens the chat named in the address: tapping an alert in the phone app leads here. */
+function openLinked() {
+  const id = /^#chat=(.+)/.exec(location.hash)?.[1];
+  if (!id || !get().ready) return;
+  history.replaceState(null, "", location.pathname);
+  if (has(get().chats, decodeURIComponent(id))) openChat(decodeURIComponent(id));
+}
+
+export async function checkProvider() {
+  const { provider } = get().settings;
+  const status = await api.providerStatus(provider);
+  set({ status });
+  if (status.ready) await loadCatalog();
+}
+
+const loading = new Set<string>();
+
+/** For the open chat, or for a folder that has none yet. */
+export async function loadCatalog(options = chatOptions(get())) {
+  const key = catalogKey(options);
+  if (get().catalogs[key] || loading.has(key) || !get().status?.ready) return;
+  loading.add(key);
+  try {
+    const catalog = await api.providerCatalog(options.provider, options.cwd ?? "");
+    set((s) => ({ catalogs: { ...s.catalogs, [key]: catalog } }));
+  } catch (error) {
+    console.warn("Could not list models and commands", error);
+  } finally {
+    loading.delete(key);
+  }
+}
+
+export function changeSettings(patch: Partial<Settings>) {
+  const settings = { ...get().settings, ...patch };
+  set({ settings });
+  if (patch.theme) applyTheme(patch.theme);
+  return api.saveSettings(settings).catch(report);
+}
+
+// Chats
+
+let opening = "";
+
+export function newChat(cwd = get().settings.defaultCwd ?? chatOptions(get()).cwd) {
+  opening = "";
+  set({ activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd }), artifactId: null, helperId: null });
+  loadCatalog();
+}
+
+export function goHome() {
+  opening = "";
+  set({ activeId: null, screen: "home", artifactId: null, helperId: null });
+}
+
+/** Starts a chat from the setup screen: straight away if there is something to say. */
+export function startSetUp(options: ChatOptions, draft: Draft) {
+  startFresh(options);
+  editDraft(draft);
+  submitDraft();
+}
+
+/** Leaves the setup screen for an empty chat, with or without choices made there. */
+export function startFresh(options?: ChatOptions) {
+  set((s) => ({ screen: "fresh", fresh: options ?? s.fresh }));
+  loadCatalog();
+}
+
+export async function openChat(id: string) {
+  opening = id;
+  try {
+    if (!get().open[id]) await fetchChat(id);
+    // Another chat may have been picked while this one was on its way.
+    if (opening !== id) return;
+    set((s) => ({ activeId: id, unread: omit(s.unread, id), artifactId: null, helperId: null }));
+    loadCatalog();
+  } catch (error) {
+    report(error);
+  }
+}
+
+const fetches = new Map<string, { events: TurnEvent[]; done: Promise<void> }>();
+
+/** Events that arrive meanwhile wait, then go on top of the copy; `advance` skips those it already holds. */
+function fetchChat(id: string) {
+  const running = fetches.get(id);
+  if (running) return running.done;
+  const events: TurnEvent[] = [];
+  const done = api
+    .getConversation(id)
+    .then((copy) =>
+      set((s) => ({
+        // The list has seen every event, so its title and options are the current ones.
+        open: { ...s.open, [id]: { ...events.reduce(advance, copy), ...s.chats.find((c) => c.id === id) } },
+      })),
+    )
+    .finally(() => fetches.delete(id));
+  fetches.set(id, { events, done });
+  return done;
+}
+
+const fetchQuietly = (id: string) => fetchChat(id).catch((error) => console.warn("Could not load a chat", error));
+
+const withMeta = (s: AppState, meta: ConversationMeta) => ({
+  chats: newestFirst([meta, ...s.chats.filter((c) => c.id !== meta.id)]),
+  open: s.open[meta.id] ? { ...s.open, [meta.id]: { ...s.open[meta.id], ...meta } } : s.open,
+});
+
+/** Shows a change at once, and takes it back if the backend refuses. */
+function changeMeta(id: string, patch: Partial<ConversationMeta>, save: () => Promise<void>) {
+  const old = get().chats.find((c) => c.id === id);
+  if (old) set((s) => withMeta(s, { ...old, ...patch }));
+  return save().catch((error) => {
+    if (old) set((s) => withMeta(s, old));
+    report(error);
+  });
+}
+
+export const renameChat = (id: string, title: string) =>
+  changeMeta(id, { title }, () => api.renameConversation(id, title));
+
+export const deleteChat = (id: string) => api.deleteConversation(id).catch(report);
+
+function forgetChat(id: string) {
+  if (get().activeId === id) newChat();
+  set((s) => ({
+    chats: s.chats.filter((c) => c.id !== id),
+    open: omit(s.open, id),
+    runs: omit(s.runs, id),
+    raw: omit(s.raw, id),
+    queues: omit(s.queues, id),
+    drafts: omit(s.drafts, id),
+    unread: omit(s.unread, id),
+  }));
+}
+
+export function setOptions(patch: Partial<ChatOptions>) {
+  const chat = activeChat(get());
+  if (chat) {
+    const options = pickOptions({ ...chat, ...patch });
+    changeMeta(chat.id, patch, () => api.setChatOptions(chat.id, options));
+  } else {
+    set((s) => ({ fresh: { ...s.fresh, ...patch } }));
+  }
+  const { cwd: _, setup: __, ...remembered } = patch;
+  // Bypass has to be picked again for every chat.
+  if (remembered.mode === "bypassPermissions") delete remembered.mode;
+  if (Object.keys(remembered).length) changeSettings(remembered);
+  loadCatalog();
+}
+
+// Writing messages
+
+export function editDraft(patch: Partial<Draft>) {
+  set((s) => {
+    const key = s.activeId ?? NEW;
+    return { drafts: { ...s.drafts, [key]: { ...(s.drafts[key] ?? EMPTY), ...patch } } };
+  });
+}
+
+export function attach(paths: string[]) {
+  const { attachments } = activeDraft(get());
+  editDraft({ attachments: [...new Set([...attachments, ...paths])] });
+}
+
+/** Puts text that was not sent back in front of whatever has been typed since. */
+function returnDraft(key: string, { text, attachments }: Draft) {
+  set((s) => {
+    const typed = s.drafts[key] ?? EMPTY;
+    const draft = {
+      text: [text, typed.text].filter((t) => t.trim()).join("\n\n"),
+      attachments: [...new Set([...attachments, ...typed.attachments])],
+    };
+    return { drafts: { ...s.drafts, [key]: draft } };
+  });
+}
+
+/** Like `crypto.randomUUID`, which browsers leave out on plain http pages such as the one phones load. */
+const newId = () =>
+  "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (c) =>
+    (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16),
+  );
+
+export function submitDraft() {
+  const state = get();
+  const { text, attachments } = activeDraft(state);
+  const draft = { text: text.trim(), attachments };
+  if (!draft.text && !attachments.length) return;
+  editDraft(EMPTY);
+  const id = state.activeId ?? newId();
+  const options = pickOptions(chatOptions(state));
+  if (!state.runs[id]) {
+    const title = draft.text.split("\n")[0] || "New chat";
+    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), messages: [], seq: 0 };
+    // Named after the chat, so `advance` can swap this stand-in for the real message.
+    const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
+    set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
+  }
+  api.sendMessage({ conversationId: id, draft, options }).catch((error) => {
+    const exists = has(get().chats, id);
+    set((s) => {
+      const chat = s.open[id];
+      if (!exists) return { open: omit(s.open, id), activeId: s.activeId === id ? null : s.activeId };
+      return chat ? { open: { ...s.open, [id]: { ...chat, messages: chat.messages.filter((m) => m.id !== id) } } } : s;
+    });
+    returnDraft(exists ? id : NEW, draft);
+    report(error);
+  });
+}
+
+export function removeQueued(itemId: string) {
+  const { activeId } = get();
+  if (activeId) api.removeQueued(activeId, itemId).catch(report);
+}
+
+/** Puts a chat in the Claude app, or takes it out again. */
+export const setRemoteControl = (id: string, enabled: boolean) => api.setRemoteControl(id, enabled).catch(report);
+
+export function stop() {
+  const { activeId } = get();
+  if (activeId) api.stopMessage(activeId).catch(report);
+}
+
+export function answerPermission(chatId: string, request: PermissionRequest, decision: Decision, message: string | null = null) {
+  api.answerPermission(chatId, request.id, decision, message).catch(report);
+}
+
+// Receiving events
+
+type TurnEvent = Extract<ServerEvent, { type: "turnStarted" | "turnEvents" | "turnEnded" }>;
+
+function receive(event: ServerEvent) {
+  switch (event.type) {
+    case "chat":
+      return set((s) => withMeta(s, event.meta));
+    case "chatDeleted":
+      return forgetChat(event.id);
+    case "queue":
+      return set((s) => ({ queues: { ...s.queues, [event.id]: event.items } }));
+    case "queueReturned":
+      if (event.client === client) returnDraft(event.id, event.draft);
+      return;
+    case "settings":
+      applyTheme(event.settings.theme);
+      return set({ settings: event.settings });
+    case "remoteLink":
+      return set((s) => ({ remoteLinks: event.url ? { ...s.remoteLinks, [event.id]: event.url } : omit(s.remoteLinks, event.id) }));
+    case "overnight":
+      return set({ overnight: event.state });
+    case "report":
+      return set((s) => ({
+        reports: [event.report, ...s.reports.filter((r) => r.id !== event.report.id)].sort((a, b) => b.startedAt - a.startedAt),
+      }));
+    default:
+      return receiveTurn(event);
+  }
+}
+
+function receiveTurn(event: TurnEvent) {
+  const id = event.type === "turnEvents" ? event.id : event.meta.id;
+  // The sidebar shows what every running chat is doing, so those are loaded without being opened.
+  if (event.type === "turnStarted" && !get().open[id]) fetchQuietly(id);
+  const fetching = fetches.get(id);
+  fetching?.events.push(event);
+  set((s) => {
+    const meta = event.type === "turnEvents" ? changedMode(s, event) : event.meta;
+    const { chats, open } = meta ? withMeta(s, meta) : s;
+    const chat = open[id];
+    return { chats, open: chat && !fetching ? { ...open, [id]: advance(chat, event) } : open, ...trackRun(s, id, event) };
+  });
+  if (event.type === "turnEvents" && event.events.some((e) => e.type === "permissionRequest")) {
+    alertUser(id, "Needs your permission");
+  }
+  if (event.type === "turnEnded" && !event.reply.summary?.stopped) {
+    const body = event.reply.error ? "Something went wrong" : "Finished";
+    // A queued message starts right after this, and then the chat has not finished yet.
+    setTimeout(() => get().runs[id] || alertUser(id, body), 500);
+  }
+}
+
+function changedMode(s: AppState, { id, events }: Extract<TurnEvent, { type: "turnEvents" }>) {
+  const change = events.findLast((e) => e.type === "modeChanged");
+  const meta = change && s.chats.find((c) => c.id === id);
+  return meta && { ...meta, mode: change.mode };
+}
+
+/** What one event does to a chat's messages. */
+function advance(chat: FetchedConversation, event: TurnEvent): FetchedConversation {
+  const { messages } = chat;
+  switch (event.type) {
+    case "turnStarted": {
+      const { user, reply } = event;
+      if (messages.some((m) => m.id === reply.id)) return chat;
+      return { ...chat, messages: [...messages.filter((m) => m.id !== chat.id), ...(user ? [user] : []), reply] };
+    }
+    case "turnEvents": {
+      const last = messages.at(-1);
+      const reply = last && event.seq > chat.seq ? event.events.reduce(applyEvent, last) : last;
+      return reply && reply !== last ? { ...chat, messages: [...messages.slice(0, -1), reply] } : chat;
+    }
+    case "turnEnded":
+      return { ...chat, messages: messages.map((m) => (m.id === event.reply.id ? event.reply : m)) };
+  }
+}
+
+let rawId = 0;
+
+function trackRun(s: AppState, id: string, event: TurnEvent): Partial<AppState> {
+  if (event.type === "turnStarted") return { runs: { ...s.runs, [id]: event.run } };
+  if (event.type === "turnEnded") return { runs: omit(s.runs, id), unread: { ...s.unread, [id]: s.activeId !== id } };
+  if (!s.runs[id]) return {};
+  let { status, permissions } = s.runs[id];
+  const lines: RawLine[] = [];
+  for (const e of event.events) {
+    if (e.type === "raw") lines.push({ id: rawId++, stream: e.stream, line: e.line });
+    else if (e.type === "status") status = e.text;
+    else if (e.type === "permissionRequest") permissions = [...permissions.filter((p) => p.id !== e.id), e];
+    else if (e.type === "permissionClosed") permissions = permissions.filter((p) => p.id !== e.id);
+  }
+  return {
+    runs: { ...s.runs, [id]: { ...s.runs[id], status, permissions } },
+    raw: lines.length ? { ...s.raw, [id]: [...(s.raw[id] ?? []), ...lines].slice(-MAX_RAW) } : s.raw,
+  };
+}
+
+async function alertUser(id: string, body: string) {
+  if (document.hasFocus()) return;
+  const title = get().chats.find((c) => c.id === id)?.title ?? "ClankerGUI";
+  if (get().remote) {
+    document.title = `${body}: ${title}`;
+    addEventListener("focus", () => (document.title = "ClankerGUI"), { once: true });
+    return;
+  }
+  try {
+    await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);
+    if ((await isPermissionGranted()) || (await requestPermission()) === "granted") sendNotification({ title, body });
+  } catch (error) {
+    console.warn("Could not show an alert", error);
+  }
+}
+
+// Panels
+
+export function openArtifact(artifactId: string) {
+  set({ panel: "preview", artifactId });
+}
+
+export function openHelper(helperId: string | null) {
+  set({ panel: "helpers", helperId });
+}

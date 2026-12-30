@@ -1,0 +1,30 @@
+[data-part="question"] {
+  font-weight: 400;
+  font-size: 2.5rem;
+  letter-spacing: -0.01em;
+}
+
+[data-part="answer"] {
+  line-height: 1.7;
+}
+
+[data-part="bubble"] {
+  border-radius: 0.875rem;
+}
+
+[data-part="message-box"] {
+  border: 1px solid var(--line);
+  --shadow: 0 4px 20px rgb(0 0 0 / 0.05);
+}
+
+[data-part="chat-title"] {
+  font-weight: 450;
+}
+
+[data-part="send"] {
+  border-radius: 0.625rem;
+}
+
+[data-part="code"] {
+  border: 1px solid var(--line);
+}

@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ClankerGUI",
+  "version": "../package.json",
+  "identifier": "com.clankergui.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ClankerGUI",
+        "width": 1180,
+        "height": 780,
+        "minWidth": 560,
+        "minHeight": 420,
+        "center": true,
+        "decorations": false,
+        "shadow": true,
+        "backgroundColor": "#262523"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src http://preview.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "publisher": "ClankerGUI",
+    "homepage": "https://github.com/DingoDevYT/ClankerGUI",
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "installer.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY1RUQzOTM2N0ZFMEQ3ODYKUldTRzErQi9Oam50WlkxSnF5VTBiVUJEYWFJUGpwK1JjTUtlc0pvZHdDejBKME9DUHg4dFNoRk8K"
+    }
+  }
+}

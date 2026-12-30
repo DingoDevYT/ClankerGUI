@@ -1,0 +1,1344 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    env, fs,
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, Mutex as StdMutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, Command},
+    sync::{
+        Mutex,
+        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+        oneshot,
+    },
+    time::{Instant, sleep, sleep_until, timeout},
+};
+
+use super::{
+    Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Outside, PermissionReply,
+    Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, TurnControl, TurnRequest, TurnSummary,
+};
+use crate::{
+    images,
+    job::{Job, Limits},
+    pace, setup,
+    store::Settings,
+    util::now_ms,
+};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const STOP_GRACE: Duration = Duration::from_secs(4);
+const IDLE_LIMIT: Duration = Duration::from_secs(600);
+const MAX_IDLE: usize = 3;
+/// Chats in the Claude app, or with something running in the background, are kept for longer.
+const MAX_NEEDED: usize = 8;
+const REMOTE: &str = "remote";
+const REMOTE_LIMIT: Duration = Duration::from_secs(20);
+/// How long to wait for what was said before showing a turn that began without us.
+const OPENING_LIMIT: Duration = Duration::from_secs(8);
+/// Connectors from claude.ai join the list of tool servers a moment after the start.
+const CONNECTORS_DELAY: Duration = Duration::from_secs(1);
+const BYPASS: &str = "bypassPermissions";
+const MAX_OUTPUT: usize = 20_000;
+pub const NOT_FOUND: &str = "The claude command was not found. Install Claude Code, or set its location in Settings.";
+
+#[derive(Clone)]
+struct Launch {
+    exe: PathBuf,
+    cwd: PathBuf,
+    model: String,
+    mode: String,
+    pace: String,
+    limits: Limits,
+    own_cpu: Option<u32>,
+    /// House rules and pace, on top of Claude's own instructions.
+    instructions: String,
+    /// What the chat may and may not do, as command line options.
+    rules: Vec<String>,
+}
+
+type Line = (&'static str, String);
+
+struct Session {
+    launch: Launch,
+    child: Child,
+    stdin: ChildStdin,
+    output: UnboundedReceiver<Line>,
+    /// The instructions Claude last heard; None when that is not known.
+    told: Option<String>,
+    job: Arc<Job>,
+    id: String,
+    links: RemoteLinks,
+    /// Remote Control was asked for, whether or not it has answered yet.
+    shared: bool,
+    /// Its answer: the chat's place in the Claude app, or why there is none.
+    link: Option<Result<Link, String>>,
+    /// Commands and sub-agents that go on after a reply has ended.
+    background: usize,
+}
+
+/// A chat's place in the Claude app. The host hears of it when it appears and when it goes,
+/// however that happens.
+struct Link {
+    id: String,
+    url: String,
+    report: RemoteLinks,
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        (self.report)(&self.id, None);
+    }
+}
+
+/// A session between turns. A task listens to it all the while, because the Claude app or a
+/// finished background task can start a turn without us.
+struct Idle {
+    number: u64,
+    since: Instant,
+    needed: bool,
+    hand_over: oneshot::Sender<oneshot::Sender<Session>>,
+}
+
+/// Keeps each conversation's CLI process alive between turns, because starting one
+/// takes seconds while a follow-up turn on a live one starts in milliseconds.
+#[derive(Default)]
+pub struct ClaudeCliProvider(Arc<Sessions>);
+
+#[derive(Default)]
+struct Sessions {
+    idle: Mutex<HashMap<String, Idle>>,
+    counter: AtomicU64,
+    outside: OnceLock<Outside>,
+    /// Chats with a turn of ours under way.
+    busy: StdMutex<HashSet<String>>,
+    /// Chats put in the Claude app, or kept out of it, one by one.
+    sharing: StdMutex<HashMap<String, bool>>,
+    /// The tool servers Claude loads in each folder.
+    servers: StdMutex<HashMap<PathBuf, Vec<String>>>,
+}
+
+/// One turn's end. A session that is not reusable takes the helpers still at work with it.
+struct Ended {
+    summary: TurnSummary,
+    reusable: bool,
+}
+
+impl Ended {
+    fn stopped() -> Self {
+        Self { summary: TurnSummary { stopped: true, ..Default::default() }, reusable: false }
+    }
+}
+
+pub fn find_claude(settings: &Settings) -> Option<PathBuf> {
+    if let Some(path) = settings.claude_path.as_deref().filter(|p| !p.trim().is_empty()) {
+        return Some(PathBuf::from(path.trim().trim_matches('"'))).filter(|p| p.is_file());
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut folders: Vec<PathBuf> = env::split_paths(&path).collect();
+    // Default install locations, for when PATH changed after Windows signed in.
+    folders.extend(env::var_os("USERPROFILE").map(|p| Path::new(&p).join(".local\\bin")));
+    folders.extend(env::var_os("APPDATA").map(|p| Path::new(&p).join("npm")));
+    folders
+        .iter()
+        .flat_map(|folder| ["claude.exe", "claude.cmd"].map(|name| folder.join(name)))
+        .find(|p| p.is_file())
+}
+
+pub fn command(exe: &Path) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    // Started from inside a Claude Code session, the app inherits variables that would
+    // make the CLI act as a child of that session.
+    if env::var_os("CLAUDECODE").is_some() {
+        for (key, _) in env::vars_os() {
+            let name = key.to_string_lossy();
+            if name == "CLAUDECODE"
+                || name == "CLAUDE_PID"
+                || name.starts_with("CLAUDE_CODE_")
+                || name.starts_with("CLAUDE_AGENT_SDK_")
+            {
+                command.env_remove(&key);
+            }
+        }
+    }
+    command
+}
+
+fn forward_lines(
+    source: impl AsyncRead + Unpin + Send + 'static,
+    stream: &'static str,
+    lines: UnboundedSender<Line>,
+) {
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(source);
+        let mut bytes = Vec::new();
+        while reader.read_until(b'\n', &mut bytes).await.is_ok_and(|n| n > 0) {
+            let line = String::from_utf8_lossy(&bytes).trim_end().to_string();
+            bytes.clear();
+            if !line.is_empty() && lines.send((stream, line)).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
+    let mut command = command(&launch.exe);
+    command.current_dir(&launch.cwd).args([
+        "--print",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+    ]);
+    command.args(extra);
+    let failed = |e: std::io::Error| format!("Could not start {}: {e}", launch.exe.display());
+    let mut child = command.spawn().map_err(failed)?;
+    let job = Job::containing(child.raw_handle().unwrap_or_default() as _, launch.limits).map_err(failed)?;
+    let (lines, output) = unbounded_channel();
+    forward_lines(child.stdout.take().expect("stdout is piped"), "stdout", lines.clone());
+    forward_lines(child.stderr.take().expect("stderr is piped"), "stderr", lines);
+    let stdin = child.stdin.take().expect("stdin is piped");
+    Ok(Session {
+        launch,
+        child,
+        stdin,
+        output,
+        told: None,
+        job: Arc::new(job),
+        id: String::new(),
+        links: Arc::new(|_, _| {}),
+        shared: false,
+        link: None,
+        background: 0,
+    })
+}
+
+/// In a file because a .cmd launcher cannot take an argument with line breaks. Named
+/// after its content, so chats starting together never write over each other's.
+fn instructions_file(text: &str) -> io::Result<String> {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    let path = env::temp_dir().join(format!("clankergui-{:x}.md", hasher.finish()));
+    if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+        fs::write(&path, text)?;
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn start_chat(launch: Launch, conversation_id: &str, session_id: Option<&str>) -> Result<Session, String> {
+    let (model, mode, rules) = (launch.model.clone(), launch.mode.clone(), launch.rules.clone());
+    let instructions = instructions_file(&launch.instructions)
+        .map_err(|e| format!("Could not pass on your house rules: {e}"))?;
+    let mut args = vec![
+        "--include-partial-messages",
+        "--forward-subagent-text",
+        // Without this, a message sent from the Claude app starts a turn but is not shown.
+        "--replay-user-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        &mode,
+        "--append-system-prompt-file",
+        &instructions,
+    ];
+    args.extend(rules.iter().map(String::as_str));
+    if model != "default" {
+        args.extend(["--model", &model]);
+    }
+    if let Some(id) = session_id {
+        args.extend(["--resume", id]);
+    }
+    let mut session = start(launch, &args)?;
+    // A resumed chat keeps the system prompt of its first message, whatever is passed here.
+    session.told = session_id.is_none().then(|| session.launch.instructions.clone());
+    pace::track(conversation_id, &session.launch.pace, session.launch.own_cpu, &session.job);
+    session.id = conversation_id.into();
+    Ok(session)
+}
+
+impl Session {
+    async fn send(&mut self, message: Value) -> Result<(), String> {
+        let line = format!("{message}\n");
+        let write = async {
+            self.stdin.write_all(line.as_bytes()).await?;
+            self.stdin.flush().await
+        };
+        write.await.map_err(|e| format!("Lost the connection to claude: {e}"))
+    }
+
+    async fn control(&mut self, id: &str, request: Value) -> Result<(), String> {
+        self.send(json!({ "type": "control_request", "request_id": id, "request": request })).await
+    }
+
+    /// The answer to a request, for a session that has nothing else to say.
+    async fn ask(&mut self, id: &str, request: Value) -> Option<Value> {
+        self.control(id, request).await.ok()?;
+        let answer = async {
+            while let Some(line) = self.output.recv().await {
+                let answer = &parse(&line)["response"];
+                if answer["request_id"] == id {
+                    return Some(answer["response"].clone());
+                }
+            }
+            None
+        };
+        timeout(Duration::from_secs(30), answer).await.ok().flatten()
+    }
+
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Puts the chat in the Claude app under this title, or takes it out again.
+    async fn share(&mut self, title: Option<&str>) -> Result<(), String> {
+        if title.is_some() == self.shared {
+            return Ok(());
+        }
+        self.shared = title.is_some();
+        self.link = None;
+        let request = json!({ "subtype": "remote_control", "enabled": self.shared, "name": title });
+        self.control(REMOTE, request).await
+    }
+
+    /// Whether something would be lost if the process ended now.
+    fn is_needed(&self) -> bool {
+        self.background > 0 || matches!(self.link, Some(Ok(_)))
+    }
+
+    /// Follows what outlives a single turn.
+    fn notice(&mut self, message: &Value) {
+        let answer = &message["response"];
+        match (message["type"].as_str().unwrap_or_default(), message["subtype"].as_str().unwrap_or_default()) {
+            // Summarizing or clearing a chat can drop what it was told since it started.
+            (_, "compact_boundary") | ("conversation_reset", _) => self.told = None,
+            ("system", "background_tasks_changed") => {
+                let tasks = message["tasks"].as_array().into_iter().flatten();
+                self.background = tasks.filter(|task| task["ambient"] != true).count();
+            }
+            ("system", "bridge_state") => {
+                let up = ["ready", "connecting", "connected", "reconnecting"];
+                if self.link.is_some() && !up.contains(&message["state"].as_str().unwrap_or_default()) {
+                    self.link = None;
+                    self.shared = false;
+                }
+            }
+            ("control_response", _) if self.shared && answer["request_id"] == REMOTE => {
+                self.link = Some(match answer["response"]["session_url"].as_str() {
+                    Some(url) => {
+                        (self.links)(&self.id, Some(url.into()));
+                        Ok(Link { id: self.id.clone(), url: url.into(), report: self.links.clone() })
+                    }
+                    None => Err(answer["error"].as_str().unwrap_or("Remote Control is not available.").into()),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Holds a turn that began without us until it is clear what was said to start it.
+    async fn opening(&mut self, first: Line) -> (VecDeque<Line>, Option<String>) {
+        let mut held = VecDeque::from([first]);
+        let until = Instant::now() + OPENING_LIMIT;
+        while let Ok(Some(line)) = tokio::time::timeout_at(until, self.output.recv()).await {
+            let message = parse(&line);
+            held.push_back(line);
+            let kind = message["type"].as_str().unwrap_or_default();
+            if ["user", "assistant", "result"].contains(&kind) {
+                return (held, outside_prompt(&message));
+            }
+        }
+        (held, None)
+    }
+}
+
+/// Anything that is not JSON, such as stderr, becomes null and matches nothing.
+fn parse((stream, line): &Line) -> Value {
+    if *stream == "stdout" { serde_json::from_str(line).unwrap_or_default() } else { Value::Null }
+}
+
+/// What a person or another chat said to start a turn. None for the CLI's own notices.
+fn outside_prompt(message: &Value) -> Option<String> {
+    if message["type"] != "user" || !message["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    let text = match message["origin"]["kind"].as_str() {
+        Some("human") | None => content_text(&message["message"]["content"]),
+        Some("peer") => message["origin"]["body"].as_str()?.to_string(),
+        Some(_) => return None,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn prompt_with_history(prompt: &str, history: &[HistoryMessage]) -> String {
+    if history.is_empty() {
+        return prompt.to_string();
+    }
+    let earlier: String = history
+        .iter()
+        .map(|m| format!("[{}]\n{}\n\n", m.role, m.text))
+        .collect();
+    format!("<earlier_conversation>\n{earlier}</earlier_conversation>\n\n{prompt}")
+}
+
+/// Images too large for the API are left out here; their paths are in the prompt, so
+/// Claude can still open them itself.
+/// The notes stay apart from the prompt, which may be a slash command.
+fn message_content(notes: [Option<String>; 2], prompt: String, paths: &[PathBuf]) -> Value {
+    let texts = notes.into_iter().flatten().chain([prompt]).map(|text| json!({ "type": "text", "text": text }));
+    let images = paths
+        .iter()
+        .filter_map(|path| images::load(path))
+        .map(|(kind, data)| {
+            let source = json!({ "type": "base64", "media_type": kind, "data": data });
+            json!({ "type": "image", "source": source })
+        });
+    Value::Array(texts.chain(images).collect())
+}
+
+fn result_error(result: &Value) -> Option<String> {
+    if result["is_error"] != true {
+        return None;
+    }
+    let errors: Vec<&str> = result["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    Some(match result["result"].as_str() {
+        Some(text) if !text.is_empty() => text.to_string(),
+        _ if !errors.is_empty() => errors.join("\n"),
+        _ => "Claude stopped with an error.".to_string(),
+    })
+}
+
+struct PendingPermission {
+    input: Value,
+    suggestions: Vec<Value>,
+}
+
+/// Turns the CLI's stream-json messages into `ProviderEvent`s.
+#[derive(Default)]
+struct Translator {
+    streamed: HashSet<String>,
+    /// Sub-agents still at work, by task id.
+    helpers: HashSet<String>,
+    after_text: bool,
+    pending: HashMap<String, PendingPermission>,
+}
+
+/// The CLI takes "manual" as a flag but calls the same mode "default" in messages.
+fn cli_mode(mode: &str) -> &str {
+    if mode == "manual" { "default" } else { mode }
+}
+
+fn mode_id(cli_mode: &str) -> String {
+    if cli_mode == "default" { "manual" } else { cli_mode }.to_string()
+}
+
+fn clip(text: String) -> String {
+    match text.char_indices().nth(MAX_OUTPUT) {
+        Some((end, _)) => format!("{}\n… output shortened", &text[..end]),
+        None => text,
+    }
+}
+
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .map(|b| match b["text"].as_str() {
+                Some(text) => text.to_string(),
+                None => format!("[{}]", b["type"].as_str().unwrap_or("content")),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn file_change(result: &Value) -> Option<FileChange> {
+    let path = result["filePath"].as_str()?.to_string();
+    let patch = result["structuredPatch"].as_array()?;
+    let created = result["type"] == "create";
+    let hunks = if created {
+        let content = result["content"].as_str()?;
+        vec![Hunk {
+            old_start: 0,
+            new_start: 1,
+            lines: content.lines().map(|l| format!("+{l}")).collect(),
+        }]
+    } else {
+        patch
+            .iter()
+            .map(|h| Hunk {
+                old_start: h["oldStart"].as_u64().unwrap_or(0),
+                new_start: h["newStart"].as_u64().unwrap_or(0),
+                lines: h["lines"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|l| l.as_str().map(String::from))
+                    .collect(),
+            })
+            .collect()
+    };
+    Some(FileChange { path, created, hunks })
+}
+
+fn always_label(suggestions: &[Value]) -> Option<String> {
+    let first = suggestions.first()?;
+    Some(match first["type"].as_str()? {
+        "setMode" => "Allow all edits in this chat".to_string(),
+        "addDirectories" => "Allow this folder in this chat".to_string(),
+        "addRules" => {
+            let rule = &first["rules"][0];
+            let tool = rule["toolName"].as_str()?;
+            match rule["ruleContent"].as_str() {
+                Some(content) => format!("Always allow {tool}({content}) in this chat"),
+                None => format!("Always allow {tool} in this chat"),
+            }
+        }
+        _ => return None,
+    })
+}
+
+impl Translator {
+    fn translate(&mut self, message: &Value) -> Vec<ProviderEvent> {
+        match message["type"].as_str().unwrap_or_default() {
+            "system" => self.system(message),
+            "stream_event" if message["parent_tool_use_id"].is_null() => {
+                self.stream_event(&message["event"])
+            }
+            "assistant" => self.assistant(message),
+            "user" => self.tool_results(message),
+            "control_request" => self.permission_request(message),
+            "control_cancel_request" => {
+                let id = message["request_id"].as_str().unwrap_or_default();
+                self.pending.remove(id);
+                vec![ProviderEvent::PermissionClosed { id: id.into() }]
+            }
+            _ => vec![],
+        }
+    }
+
+    fn system(&mut self, message: &Value) -> Vec<ProviderEvent> {
+        match message["subtype"].as_str().unwrap_or_default() {
+            "init" => message["session_id"]
+                .as_str()
+                .map(|id| ProviderEvent::Session { session_id: id.into() })
+                .into_iter()
+                .collect(),
+            "status" => {
+                let mut events = vec![];
+                if let Some(mode) = message["permissionMode"].as_str() {
+                    events.push(ProviderEvent::ModeChanged { mode: mode_id(mode) });
+                }
+                if message["status"] == "compacting" {
+                    let text = Some("Summarizing earlier messages".into());
+                    events.push(ProviderEvent::Status { text });
+                }
+                events
+            }
+            "task_started" if message["task_type"] == "local_agent" => {
+                let Some(id) = message["tool_use_id"].as_str() else {
+                    return vec![];
+                };
+                self.helpers.insert(message["task_id"].as_str().unwrap_or_default().into());
+                vec![ProviderEvent::HelperStarted {
+                    id: id.into(),
+                    name: message["description"].as_str().unwrap_or("Helper").into(),
+                    kind: message["subagent_type"].as_str().map(String::from),
+                    at: now_ms(),
+                }]
+            }
+            "task_notification" => {
+                let known = self.helpers.remove(message["task_id"].as_str().unwrap_or_default());
+                match message["tool_use_id"].as_str() {
+                    Some(id) if known => vec![ProviderEvent::HelperFinished {
+                        id: id.into(),
+                        outcome: message["status"].as_str().unwrap_or("completed").into(),
+                        report: clip(message["summary"].as_str().unwrap_or_default().into()),
+                        at: now_ms(),
+                    }],
+                    _ => vec![],
+                }
+            }
+            "api_retry" => vec![ProviderEvent::Status {
+                text: Some(format!(
+                    "Service is busy, retrying ({} of {})",
+                    message["attempt"], message["max_retries"]
+                )),
+            }],
+            _ => vec![],
+        }
+    }
+
+    fn stream_event(&mut self, event: &Value) -> Vec<ProviderEvent> {
+        match event["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                if let Some(id) = event["message"]["id"].as_str() {
+                    self.streamed.insert(id.into());
+                }
+                vec![ProviderEvent::Status { text: None }]
+            }
+            "content_block_start" => {
+                let block = &event["content_block"];
+                match block["type"].as_str().unwrap_or_default() {
+                    "thinking" => {
+                        self.after_text = false;
+                        vec![ProviderEvent::Status { text: Some("Thinking".into()) }]
+                    }
+                    "tool_use" => vec![self.tool_call(block, None, false)],
+                    "text" => {
+                        let mut events = vec![ProviderEvent::Status { text: None }];
+                        if std::mem::replace(&mut self.after_text, true) {
+                            events.push(ProviderEvent::TextDelta { text: "\n\n".into(), parent_id: None });
+                        }
+                        events
+                    }
+                    _ => vec![],
+                }
+            }
+            "content_block_delta" => {
+                let delta = &event["delta"];
+                let text = |key: &str| delta[key].as_str().filter(|t| !t.is_empty()).map(String::from);
+                match delta["type"].as_str().unwrap_or_default() {
+                    "text_delta" => text("text").map(|text| ProviderEvent::TextDelta { text, parent_id: None }),
+                    "thinking_delta" => {
+                        text("thinking")
+                            .map(|text| ProviderEvent::ThinkingDelta { text, parent_id: None })
+                    }
+                    _ => None,
+                }
+                .into_iter()
+                .collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn tool_call(&mut self, block: &Value, parent: Option<&str>, complete: bool) -> ProviderEvent {
+        if parent.is_none() {
+            self.after_text = false;
+        }
+        ProviderEvent::ToolCall {
+            id: block["id"].as_str().unwrap_or_default().into(),
+            name: block["name"].as_str().unwrap_or_default().into(),
+            parent_id: parent.map(String::from),
+            input: complete.then(|| block["input"].clone()),
+        }
+    }
+
+    fn assistant(&mut self, message: &Value) -> Vec<ProviderEvent> {
+        // API errors are repeated in the final result, which reports them.
+        if message["error"].is_string() {
+            return vec![];
+        }
+        let parent = message["parent_tool_use_id"].as_str();
+        let id = message["message"]["id"].as_str().unwrap_or_default();
+        let streamed = self.streamed.contains(id);
+        let mut events = vec![];
+        for block in message["message"]["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str().unwrap_or_default() {
+                "tool_use" => events.push(self.tool_call(block, parent, true)),
+                "text" if parent.is_none() && !streamed => {
+                    let gap = if std::mem::replace(&mut self.after_text, true) { "\n\n" } else { "" };
+                    let text = format!("{gap}{}", block["text"].as_str().unwrap_or_default());
+                    events.push(ProviderEvent::TextDelta { text, parent_id: None });
+                }
+                // Helpers send whole messages, never fragments.
+                kind @ ("text" | "thinking") if parent.is_some() => {
+                    let body = block[kind].as_str().unwrap_or_default();
+                    if body.is_empty() {
+                        continue;
+                    }
+                    let (text, parent_id) = (format!("\n\n{body}"), parent.map(String::from));
+                    events.push(match kind {
+                        "text" => ProviderEvent::TextDelta { text, parent_id },
+                        _ => ProviderEvent::ThinkingDelta { text, parent_id },
+                    });
+                }
+                _ => {}
+            }
+        }
+        events
+    }
+
+    fn tool_results(&mut self, message: &Value) -> Vec<ProviderEvent> {
+        message["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "tool_result")
+            .map(|block| ProviderEvent::ToolResult {
+                id: block["tool_use_id"].as_str().unwrap_or_default().into(),
+                output: clip(content_text(&block["content"])),
+                is_error: block["is_error"] == true,
+                change: file_change(&message["tool_use_result"]),
+            })
+            .collect()
+    }
+
+    fn permission_request(&mut self, message: &Value) -> Vec<ProviderEvent> {
+        let request = &message["request"];
+        if request["subtype"] != "can_use_tool" {
+            return vec![];
+        }
+        let id = message["request_id"].as_str().unwrap_or_default().to_string();
+        let suggestions: Vec<Value> = match request["suppress_always_allow_rule"] == true {
+            true => vec![],
+            false => request["permission_suggestions"].as_array().cloned().unwrap_or_default(),
+        };
+        let event = ProviderEvent::PermissionRequest {
+            id: id.clone(),
+            tool_id: request["tool_use_id"].as_str().map(String::from),
+            tool: request["tool_name"].as_str().unwrap_or_default().into(),
+            input: request["input"].clone(),
+            reason: request["decision_reason"].as_str().map(String::from),
+            always_label: always_label(&suggestions),
+        };
+        let input = request["input"].clone();
+        self.pending.insert(id, PendingPermission { input, suggestions });
+        vec![event]
+    }
+
+    fn permission_response(&mut self, reply: &PermissionReply) -> Option<Value> {
+        let pending = self.pending.remove(&reply.request_id)?;
+        let response = match reply.decision {
+            Decision::Deny => json!({
+                "behavior": "deny",
+                "message": reply.message.as_deref().unwrap_or("The user declined this action.")
+            }),
+            Decision::Allow => json!({ "behavior": "allow", "updatedInput": pending.input }),
+            Decision::Always => {
+                let updates: Vec<Value> = pending
+                    .suggestions
+                    .into_iter()
+                    .map(|mut s| {
+                        s["destination"] = json!("session");
+                        s
+                    })
+                    .collect();
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": pending.input,
+                    "updatedPermissions": updates
+                })
+            }
+        };
+        Some(control_response("success", &reply.request_id, "response", response))
+    }
+}
+
+fn control_response(subtype: &str, request_id: &str, key: &str, value: Value) -> Value {
+    json!({
+        "type": "control_response",
+        "response": { "subtype": subtype, "request_id": request_id, key: value }
+    })
+}
+
+impl Sessions {
+    async fn take_idle(&self, conversation_id: &str, launch: &Launch) -> Option<Session> {
+        let idle = self.idle.lock().await.remove(conversation_id)?;
+        let (taker, handed_over) = oneshot::channel();
+        idle.hand_over.send(taker).ok()?;
+        let mut session = handed_over.await.ok()?;
+        let old = &session.launch;
+        let mode_changed = old.mode != launch.mode;
+        let model_changed = old.model != launch.model;
+        // Bypass has to be chosen when the process starts, so it always gets a fresh one.
+        let bypass_changed = mode_changed && (old.mode == BYPASS || launch.mode == BYPASS);
+        let start_changed = old.exe != launch.exe || old.cwd != launch.cwd || old.rules != launch.rules;
+        if start_changed || bypass_changed || !session.is_alive() {
+            return None;
+        }
+        if mode_changed {
+            let request = json!({ "subtype": "set_permission_mode", "mode": cli_mode(&launch.mode) });
+            session.control("mode", request).await.ok()?;
+        }
+        if model_changed {
+            let model = (launch.model != "default").then_some(&launch.model);
+            session.control("model", json!({ "subtype": "set_model", "model": model })).await.ok()?;
+        }
+        session.job.limit(launch.limits).ok()?;
+        pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.job);
+        session.launch = launch.clone();
+        Some(session)
+    }
+
+    async fn start(&self, launch: Launch, conversation_id: &str, session_id: Option<&str>) -> Result<Session, String> {
+        let mut session = start_chat(launch, conversation_id, session_id)?;
+        if let Some(outside) = self.outside.get() {
+            session.links = outside.link.clone();
+        }
+        Ok(session)
+    }
+
+    async fn keep(self: &Arc<Self>, session: Session) {
+        let number = self.counter.fetch_add(1, Ordering::Relaxed);
+        let (hand_over, wanted) = oneshot::channel();
+        let entry = Idle { number, since: Instant::now(), needed: session.is_needed(), hand_over };
+        let mut idle = self.idle.lock().await;
+        idle.insert(session.id.clone(), entry);
+        for (needed, limit) in [(false, MAX_IDLE), (true, MAX_NEEDED)] {
+            let group = || idle.iter().filter(|(_, entry)| entry.needed == needed);
+            if group().count() > limit {
+                let oldest = group().min_by_key(|(_, entry)| entry.since).map(|(id, _)| id.clone());
+                // The listening task sees its entry go, and ends the process.
+                oldest.map(|id| idle.remove(&id));
+            }
+        }
+        drop(idle);
+        tokio::spawn(self.clone().listen(number, session, wanted));
+    }
+
+    /// Changes the entry of a session that is being listened to, unless it has been replaced.
+    async fn update(&self, id: &str, number: u64, needed: Option<bool>) {
+        let mut idle = self.idle.lock().await;
+        let Some(entry) = idle.get_mut(id).filter(|entry| entry.number == number) else { return };
+        match needed {
+            Some(needed) => (entry.needed, entry.since) = (needed, Instant::now()),
+            None => drop(idle.remove(id)),
+        }
+    }
+
+    async fn listen(self: Arc<Self>, number: u64, mut session: Session, mut wanted: oneshot::Receiver<oneshot::Sender<Session>>) {
+        let id = session.id.clone();
+        let mut since = Instant::now();
+        loop {
+            let needed = session.is_needed();
+            let line = tokio::select! {
+                biased;
+                taker = &mut wanted => {
+                    if let Ok(taker) = taker {
+                        let _ = taker.send(session);
+                    }
+                    return;
+                }
+                line = session.output.recv() => line,
+                _ = sleep_until(since + IDLE_LIMIT), if !needed => None,
+            };
+            let Some(line) = line else { break };
+            let message = parse(&line);
+            if message["subtype"] != "init" {
+                session.notice(&message);
+                if session.is_needed() != needed {
+                    since = Instant::now();
+                    self.update(&id, number, Some(!needed)).await;
+                }
+                continue;
+            }
+            let (held, text) = session.opening(line).await;
+            let turn = self.outside.get().and_then(|outside| (outside.turn)(&id, text));
+            let Some((events, mut control)) = turn else {
+                held.iter().for_each(|line| session.notice(&parse(line)));
+                continue;
+            };
+            let ended = drive(&mut session, held, false, &events, &mut control).await;
+            let reusable = matches!(ended, Ok(Ended { reusable: true, .. }));
+            // The host may start the next turn as soon as it hears that this one is over.
+            self.update(&id, number, reusable.then_some(session.is_needed())).await;
+            since = Instant::now();
+            let last = match ended {
+                Ok(Ended { summary, .. }) => ProviderEvent::Done { summary },
+                Err(message) => ProviderEvent::Failed { message },
+            };
+            if !reusable {
+                drop(session);
+                return events(last);
+            }
+            events(last);
+        }
+        self.update(&id, number, None).await;
+    }
+
+    /// Whether a chat belongs in the Claude app: its own choice first, then the setting.
+    fn is_shared(&self, id: &str, settings: &Settings) -> bool {
+        self.sharing.lock().unwrap().get(id).copied().unwrap_or(settings.remote_control)
+    }
+
+    async fn turn(
+        self: &Arc<Self>,
+        launch: Launch,
+        request: &TurnRequest,
+        session_id: Option<&str>,
+        shared: bool,
+        events: &EventSink,
+        control: &mut TurnControl,
+    ) -> Result<TurnSummary, String> {
+        let idle = self.take_idle(&request.conversation_id, &launch).await;
+        let fresh = idle.is_none();
+        let mut session = match idle {
+            Some(session) => session,
+            None => self.start(launch, &request.conversation_id, session_id).await?,
+        };
+        session.share(shared.then_some(&request.title)).await?;
+        let prompt = match session_id {
+            Some(_) => request.prompt.clone(),
+            None => prompt_with_history(&request.prompt, &request.history),
+        };
+        let instructions = Some(session.launch.instructions.clone());
+        let note = instructions.as_deref().filter(|_| session.told != instructions).map(pace::note);
+        let setup = request.setup.as_ref().filter(|_| session_id.is_none());
+        let brief = setup.and_then(|setup| setup.brief(&request.prompt));
+        session
+            .send(json!({
+                "type": "user",
+                "message": { "role": "user", "content": message_content([note, brief], prompt, &request.images) },
+                "parent_tool_use_id": null
+            }))
+            .await?;
+        session.told = instructions;
+        let Ended { summary, reusable } = drive(&mut session, VecDeque::new(), fresh, events, control).await?;
+        if reusable {
+            self.keep(session).await;
+        }
+        Ok(summary)
+    }
+}
+
+/// Follows one turn to its end. `held` is output that was read before it could be shown. A
+/// reused process can still deliver the end of an earlier turn, so unless `begun`, only a
+/// result that follows this turn's "init" counts.
+async fn drive(
+    session: &mut Session,
+    mut held: VecDeque<Line>,
+    mut begun: bool,
+    events: &EventSink,
+    control: &mut TurnControl,
+) -> Result<Ended, String> {
+    let mut translator = Translator::default();
+    let mut stderr = String::new();
+    let started = Instant::now();
+    let mut output_tokens = 0;
+    let mut give_up_at: Option<Instant> = None;
+    loop {
+        let line = match held.pop_front() {
+            Some(line) => Some(line),
+            None => tokio::select! {
+                line = session.output.recv() => line,
+                Some(reply) = control.replies.recv() => {
+                    if let Some(response) = translator.permission_response(&reply) {
+                        session.send(response).await?;
+                        events(ProviderEvent::PermissionClosed { id: reply.request_id });
+                    }
+                    continue;
+                }
+                Some(text) = control.notes.recv() => {
+                    let message = json!({ "role": "user", "content": text });
+                    session.send(json!({ "type": "user", "message": message, "parent_tool_use_id": null })).await?;
+                    continue;
+                }
+                _ = control.cancel.cancelled(), if give_up_at.is_none() => {
+                    give_up_at = Some(Instant::now() + STOP_GRACE);
+                    if session.control("stop", json!({ "subtype": "interrupt" })).await.is_err() {
+                        return Ok(Ended::stopped());
+                    }
+                    continue;
+                }
+                _ = sleep_until(give_up_at.unwrap_or_else(Instant::now)), if give_up_at.is_some() => {
+                    return Ok(Ended::stopped());
+                }
+            },
+        };
+        let stopping = give_up_at.is_some();
+        let Some(line) = line else {
+            if stopping {
+                return Ok(Ended::stopped());
+            }
+            return Err(match stderr.trim() {
+                "" => "Claude closed before finishing its reply.".to_string(),
+                text => text.to_string(),
+            });
+        };
+        events(ProviderEvent::Raw { stream: line.0, line: line.1.clone() });
+        if line.0 == "stderr" {
+            stderr.push_str(&line.1);
+            stderr.push('\n');
+            continue;
+        }
+        let message = parse(&line);
+        session.notice(&message);
+        begun |= message["subtype"] == "init";
+        if message["type"] == "result" && begun {
+            output_tokens += message["usage"]["output_tokens"].as_u64().unwrap_or(0);
+            if !stopping && let Some(error) = result_error(&message) {
+                return Err(error);
+            }
+            let helpers = translator.helpers.len();
+            // Sub-agents outlive the turn that sent them. Claude picks up again when they
+            // report back, so the reply is only finished once none are left.
+            if !stopping && (helpers > 0 || message["queued_turn_count"].as_u64() > Some(0)) {
+                let text = Some("Waiting for helpers".into());
+                events(ProviderEvent::Status { text });
+                continue;
+            }
+            return Ok(Ended {
+                summary: TurnSummary {
+                    stopped: stopping,
+                    duration_ms: Some(started.elapsed().as_millis() as u64),
+                    output_tokens: Some(output_tokens),
+                },
+                reusable: helpers == 0,
+            });
+        }
+        if message["type"] == "control_request" && message["request"]["subtype"] != "can_use_tool" {
+            let id = message["request_id"].as_str().unwrap_or_default();
+            session.send(control_response("error", id, "error", json!("Not supported"))).await?;
+        }
+        for event in translator.translate(&message) {
+            if let ProviderEvent::ModeChanged { mode } = &event {
+                session.launch.mode = mode.clone();
+            }
+            events(event);
+        }
+    }
+}
+
+/// `servers` are the tool servers Claude would load in this folder; only a chat limited to some needs them.
+fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Result<Launch, String> {
+    if !request.cwd.is_dir() {
+        return Err(format!("The folder {} no longer exists.", request.cwd.display()));
+    }
+    let setup = request.setup.as_ref();
+    let own_cpu = setup.and_then(|setup| setup.cpu);
+    Ok(Launch {
+        exe: find_claude(settings).ok_or(NOT_FOUND)?,
+        cwd: request.cwd.clone(),
+        model: request.model.clone(),
+        mode: request.mode.clone(),
+        pace: request.pace.clone(),
+        limits: pace::limits(settings, &request.pace, own_cpu),
+        own_cpu,
+        instructions: pace::instructions(settings, &request.pace),
+        rules: setup::flags(setup, servers),
+    })
+}
+
+impl ClaudeCliProvider {
+    async fn servers(&self, settings: &Settings, request: &TurnRequest) -> Result<Vec<String>, String> {
+        if request.setup.as_ref().is_none_or(|setup| setup.tools.is_none()) {
+            return Ok(vec![]);
+        }
+        if let Some(known) = self.0.servers.lock().unwrap().get(&request.cwd) {
+            return Ok(known.clone());
+        }
+        Ok(self.catalog(settings, &request.cwd).await?.tools.into_iter().map(|tool| tool.id).collect())
+    }
+}
+
+#[async_trait]
+impl Provider for ClaudeCliProvider {
+    fn info(&self) -> ProviderInfo {
+        ProviderInfo {
+            id: "claude-cli",
+            name: "Claude Code",
+            available: true,
+            modes: vec![
+                Choice::new("manual", "Ask permissions", "Asks before edits and commands"),
+                Choice::new("acceptEdits", "Auto accept edits", "Edits files freely, asks before commands"),
+                Choice::new("plan", "Plan mode", "Reads and plans, changes nothing"),
+                Choice::new("auto", "Auto", "A safety check approves routine actions"),
+                Choice::new(BYPASS, "Bypass permissions", "Never asks. Anything Claude tries will run"),
+            ],
+        }
+    }
+
+    async fn status(&self, settings: &Settings) -> ProviderStatus {
+        let Some(exe) = find_claude(settings) else {
+            return ProviderStatus { message: Some(NOT_FOUND.into()), ..Default::default() };
+        };
+        let path = Some(exe.display().to_string());
+        let output = command(&exe).arg("--version").output();
+        match timeout(Duration::from_secs(15), output).await {
+            Ok(Ok(output)) if output.status.success() => ProviderStatus {
+                ready: true,
+                version: Some(String::from_utf8_lossy(&output.stdout).trim().to_string()),
+                path,
+                message: None,
+            },
+            _ => ProviderStatus {
+                message: Some(format!("{} did not run. Check its location in Settings.", exe.display())),
+                path,
+                ..Default::default()
+            },
+        }
+    }
+
+    async fn catalog(&self, settings: &Settings, cwd: &Path) -> Result<Catalog, String> {
+        let launch = Launch {
+            exe: find_claude(settings).ok_or(NOT_FOUND)?,
+            cwd: cwd.to_path_buf(),
+            model: String::new(),
+            mode: String::new(),
+            pace: String::new(),
+            limits: pace::limits(settings, &settings.pace, None),
+            own_cpu: None,
+            instructions: String::new(),
+            rules: vec![],
+        };
+        let quick = ["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
+        let mut session = start(launch, &quick)?;
+        let answer = session.ask("catalog", json!({ "subtype": "initialize" })).await;
+        let answer = answer.ok_or("Claude did not list its models and commands.")?;
+        sleep(CONNECTORS_DELAY).await;
+        let servers = session.ask("servers", json!({ "subtype": "mcp_status" })).await;
+        let servers = servers.ok_or("Claude did not list its tools.")?;
+        let tools: Vec<Choice> = servers["mcpServers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|server| server["status"] != "disabled")
+            .filter_map(|server| {
+                let origin = match server["scope"].as_str().unwrap_or_default() {
+                    "project" => "From this folder",
+                    "claudeai" => "From your claude.ai account",
+                    _ => "",
+                };
+                let id = server["name"].as_str()?;
+                Some(Choice::new(id, id, origin))
+            })
+            .collect();
+        let names = tools.iter().map(|tool| tool.id.clone()).collect();
+        self.0.servers.lock().unwrap().insert(cwd.to_path_buf(), names);
+        let choices = |list: &str, id: &str, name: &str| -> Vec<Choice> {
+            let items = answer[list].as_array().into_iter().flatten();
+            items
+                .filter_map(|item| {
+                    let description = item["description"].as_str().unwrap_or_default();
+                    Some(Choice::new(item[id].as_str()?, item[name].as_str()?, description))
+                })
+                .filter(|choice| !choice.id.starts_with("__"))
+                .collect()
+        };
+        Ok(Catalog {
+            models: choices("models", "value", "displayName"),
+            commands: choices("commands", "name", "name"),
+            tools,
+        })
+    }
+
+    async fn run_turn(
+        &self,
+        settings: &Settings,
+        request: TurnRequest,
+        events: EventSink,
+        mut control: TurnControl,
+    ) -> Result<TurnSummary, String> {
+        let sessions = &self.0;
+        let id = &request.conversation_id;
+        let shared = sessions.is_shared(id, settings);
+        let session_id = request.session_id.as_deref();
+        sessions.busy.lock().unwrap().insert(id.clone());
+        let work = async {
+            let launch = launch(settings, &request, &self.servers(settings, &request).await?)?;
+            let result = sessions.turn(launch.clone(), &request, session_id, shared, &events, &mut control).await;
+            match result {
+                // The CLI deletes old transcripts after a while; carry on from our own copy.
+                Err(error) if session_id.is_some() && error.contains("No conversation found") => {
+                    sessions.turn(launch, &request, None, shared, &events, &mut control).await
+                }
+                result => result,
+            }
+        };
+        let result = work.await;
+        sessions.busy.lock().unwrap().remove(id);
+        result
+    }
+
+    async fn release(&self, conversation_id: &str) {
+        self.0.sharing.lock().unwrap().remove(conversation_id);
+        self.0.idle.lock().await.remove(conversation_id);
+    }
+
+    fn on_outside(&self, host: Outside) {
+        let _ = self.0.outside.set(host);
+    }
+
+    async fn set_remote_control(
+        &self,
+        settings: &Settings,
+        request: &TurnRequest,
+        enabled: Option<bool>,
+    ) -> Result<Option<String>, String> {
+        let sessions = &self.0;
+        let id = &request.conversation_id;
+        match enabled {
+            Some(enabled) => sessions.sharing.lock().unwrap().insert(id.clone(), enabled),
+            None => sessions.sharing.lock().unwrap().remove(id),
+        };
+        let enabled = sessions.is_shared(id, settings);
+        // A chat that is busy picks it up with its next message.
+        if sessions.busy.lock().unwrap().contains(id) {
+            return Ok(None);
+        }
+        let launch = launch(settings, request, &self.servers(settings, request).await?)?;
+        let mut session = match sessions.take_idle(id, &launch).await {
+            Some(session) => session,
+            None if !enabled => return Ok(None),
+            None => sessions.start(launch, id, request.session_id.as_deref()).await?,
+        };
+        session.share(enabled.then_some(&request.title)).await?;
+        let until = Instant::now() + REMOTE_LIMIT;
+        while enabled && session.link.is_none() {
+            match tokio::time::timeout_at(until, session.output.recv()).await {
+                Ok(Some(line)) => session.notice(&parse(&line)),
+                Ok(None) => return Err("Claude closed before it could connect.".into()),
+                Err(_) => break,
+            }
+        }
+        let answer = match &session.link {
+            Some(Ok(link)) => Ok(Some(link.url.clone())),
+            Some(Err(message)) => Err(message.clone()),
+            None if enabled => Err("Remote Control took too long to answer.".into()),
+            None => Ok(None),
+        };
+        sessions.keep(session).await;
+        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turns_from_outside_show_only_what_someone_said() {
+        let said = |origin: Value, content: Value| {
+            let message = json!({ "type": "user", "origin": origin, "message": { "content": content } });
+            outside_prompt(&message)
+        };
+        assert_eq!(said(json!({ "kind": "human" }), json!("fix it")).as_deref(), Some("fix it"));
+        assert_eq!(said(Value::Null, json!([{ "type": "text", "text": "from the app" }])).as_deref(), Some("from the app"));
+        assert_eq!(said(json!({ "kind": "peer", "body": "hello" }), json!("<wrapped>hello")).as_deref(), Some("hello"));
+        assert_eq!(said(json!({ "kind": "task-notification" }), json!("build finished")), None);
+    }
+
+    fn run(messages: &[Value]) -> Vec<ProviderEvent> {
+        let mut translator = Translator::default();
+        messages.iter().flat_map(|m| translator.translate(m)).collect()
+    }
+
+    fn delta(kind: &str, key: &str, text: &str) -> Value {
+        json!({ "type": "stream_event", "parent_tool_use_id": null, "event": {
+            "type": "content_block_delta", "delta": { "type": kind, key: text } } })
+    }
+
+    #[test]
+    fn streamed_text_is_not_repeated_by_the_full_message() {
+        let start = json!({ "type": "stream_event", "event": {
+            "type": "message_start", "message": { "id": "m1" } } });
+        let block = json!({ "type": "stream_event", "event": {
+            "type": "content_block_start", "content_block": { "type": "text", "text": "" } } });
+        let full = |id: &str, text: &str| {
+            json!({ "type": "assistant", "parent_tool_use_id": null, "message": {
+                "id": id, "content": [{ "type": "text", "text": text }] } })
+        };
+        let events = run(&[
+            start,
+            block,
+            delta("text_delta", "text", "Hi 🤖"),
+            full("m1", "Hi 🤖"),
+            full("local", "from a slash command"),
+        ]);
+        let text: String = events
+            .iter()
+            .filter_map(|e| match e {
+                ProviderEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "Hi 🤖\n\nfrom a slash command");
+    }
+
+    #[test]
+    fn created_and_edited_files_become_diffs() {
+        let result = |value: Value| {
+            json!({ "type": "user", "parent_tool_use_id": null, "tool_use_result": value,
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "ok" }] } })
+        };
+        let events = run(&[
+            result(json!({ "type": "create", "filePath": "a.txt", "content": "hi\nyou\n", "structuredPatch": [] })),
+            result(json!({ "filePath": "a.txt", "structuredPatch": [
+                { "oldStart": 1, "oldLines": 2, "newStart": 1, "newLines": 2, "lines": ["-hi", "+bye", " you"] }] })),
+            result(json!({ "stdout": "done" })),
+        ]);
+        let hunks: Vec<Option<Vec<String>>> = events
+            .into_iter()
+            .map(|e| match e {
+                ProviderEvent::ToolResult { change, .. } => change.map(|c| c.hunks[0].lines.clone()),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        let lines = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(hunks, vec![lines(&["+hi", "+you"]), lines(&["-hi", "+bye", " you"]), None]);
+    }
+
+    #[test]
+    fn remembered_permissions_stay_in_this_session() {
+        let mut translator = Translator::default();
+        let request = json!({ "type": "control_request", "request_id": "r1", "request": {
+            "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "npm test" },
+            "permission_suggestions": [{ "type": "addRules", "behavior": "allow", "destination": "localSettings",
+                "rules": [{ "toolName": "Bash", "ruleContent": "npm test" }] }] } });
+        let events = translator.translate(&request);
+        assert!(matches!(&events[0], ProviderEvent::PermissionRequest { always_label: Some(l), .. }
+            if l == "Always allow Bash(npm test) in this chat"));
+        let reply = PermissionReply { request_id: "r1".into(), decision: Decision::Always, message: None };
+        let response = translator.permission_response(&reply).unwrap();
+        let inner = &response["response"]["response"];
+        assert_eq!(inner["updatedInput"]["command"], "npm test");
+        assert_eq!(inner["updatedPermissions"][0]["destination"], "session");
+        assert!(translator.permission_response(&reply).is_none());
+    }
+
+    #[test]
+    fn helpers_are_followed_from_start_to_report() {
+        let mut translator = Translator::default();
+        let started = json!({ "type": "system", "subtype": "task_started", "task_id": "k", "tool_use_id": "t",
+            "description": "Find it", "subagent_type": "Explore", "task_type": "local_agent" });
+        let shell = json!({ "type": "system", "subtype": "task_started", "task_id": "sh", "tool_use_id": "b",
+            "description": "npm run dev", "task_type": "local_bash" });
+        assert_eq!(translator.translate(&started).len(), 1);
+        assert!(translator.translate(&shell).is_empty());
+        assert_eq!(translator.helpers.len(), 1);
+
+        let said = json!({ "type": "assistant", "parent_tool_use_id": "t", "message": {
+            "id": "x", "content": [{ "type": "text", "text": "Looking" }] } });
+        let parent_id = Some("t".to_string());
+        assert_eq!(translator.translate(&said), vec![ProviderEvent::TextDelta { text: "\n\nLooking".into(), parent_id }]);
+
+        let done = json!({ "type": "system", "subtype": "task_notification", "task_id": "k", "tool_use_id": "t",
+            "status": "completed", "summary": "Found it" });
+        assert!(matches!(&translator.translate(&done)[..], [ProviderEvent::HelperFinished { id, outcome, report, .. }]
+            if id == "t" && outcome == "completed" && report == "Found it"));
+        assert!(translator.helpers.is_empty());
+    }
+
+    #[test]
+    fn long_output_is_clipped_on_a_character_boundary() {
+        let clipped = clip("é".repeat(MAX_OUTPUT + 5));
+        assert!(clipped.starts_with('é') && clipped.ends_with("shortened"));
+    }
+}

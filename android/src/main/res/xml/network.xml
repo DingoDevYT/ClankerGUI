@@ -1,0 +1,4 @@
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- Address ranges cannot be listed here, so plain http is allowed and code limits it to the PC: isOwn in Pc.kt, and shouldInterceptRequest in MainActivity.kt. -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>

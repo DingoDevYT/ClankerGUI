@@ -1,0 +1,66 @@
+import { transport } from "./transport.ts";
+import type {
+  Catalog,
+  ChatOptions,
+  Decision,
+  FetchedConversation,
+  MorningReport,
+  OvernightPlan,
+  Pairing,
+  ProviderStatus,
+  RemoteStatus,
+  SendRequest,
+  Settings,
+  UsageWindow,
+} from "./types.ts";
+
+const call = <T>(method: string, params?: Record<string, unknown> | ArrayBuffer) => transport.call<T>(method, params);
+
+const base64 = (bytes: ArrayBuffer) =>
+  btoa(new Uint8Array(bytes).reduce((text, byte) => text + String.fromCharCode(byte), ""));
+
+export const api = {
+  providerStatus: (provider: string) => call<ProviderStatus>("provider_status", { provider }),
+  providerCatalog: (provider: string, cwd: string) => call<Catalog>("provider_catalog", { provider, cwd }),
+
+  getConversation: (id: string) => call<FetchedConversation>("get_conversation", { id }),
+  renameConversation: (id: string, title: string) => call<void>("rename_conversation", { id, title }),
+  deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
+  setChatOptions: (conversationId: string, options: ChatOptions) =>
+    call<void>("set_chat_options", { conversationId, options }),
+
+  sendMessage: (request: SendRequest) => call<void>("send_message", { request }),
+  removeQueued: (conversationId: string, itemId: string) => call<void>("remove_queued", { conversationId, itemId }),
+  stopMessage: (conversationId: string) => call<void>("stop_message", { conversationId }),
+  /** `message` tells Claude what to do instead of a declined action. */
+  answerPermission: (conversationId: string, requestId: string, decision: Decision, message: string | null) =>
+    call<void>("answer_permission", { conversationId, requestId, decision, message }),
+
+  saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
+
+  saveImage: (bytes: ArrayBuffer) => call<string>("save_image", transport.remote ? { data: base64(bytes) } : bytes),
+  imageData: (path: string) => call<string | null>("image_data", { path }),
+  readTextFile: (path: string) => call<string>("read_text_file", { path }),
+  /** Resolves to the address to put in the frame. */
+  setPreview: (html: string) => call<string>("set_preview", { html }),
+
+  setRemoteControl: (conversationId: string, enabled: boolean) =>
+    call<string | null>("set_remote_control", { conversationId, enabled }),
+
+  /** Puts the latest chats in the Claude app, or takes all of them out, as the setting says. */
+  followRemoteSetting: () => call<void>("follow_remote_setting"),
+
+  usage: () => call<UsageWindow[]>("usage"),
+  overnightStart: (plan: OvernightPlan) => call<void>("overnight_start", { plan }),
+  overnightEnd: (report: boolean) => call<void>("overnight_end", { report }),
+  morningReports: () => call<MorningReport[]>("morning_reports"),
+
+  remoteStatus: () => call<RemoteStatus>("remote_status"),
+  remoteEnable: (enabled: boolean, address: string | null) => call<RemoteStatus>("remote_enable", { enabled, address }),
+  remotePair: () => call<Pairing>("remote_pair"),
+  remoteRevoke: (id: string) => call<RemoteStatus>("remote_revoke", { id }),
+
+  /** The version waiting in the repo, or null if this is the newest. */
+  updateCheck: () => call<string | null>("update_check"),
+  updateInstall: () => call<void>("update_install"),
+};
