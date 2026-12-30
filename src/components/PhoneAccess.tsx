@@ -5,10 +5,6 @@ import { openLink } from "../lib/platform";
 import type { Pairing, RemoteDevice, RemoteStatus } from "../lib/types";
 import { Button, CopyButton } from "./ui";
 
-const KINDS = {
-  tailscale: "Tailscale: encrypted, works away from home",
-  lan: "Home network only, not encrypted",
-};
 const FIREWALL = "Windows Firewall asks once: allow ClankerGUI on private networks.";
 
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
@@ -58,7 +54,7 @@ function PairCode({ pairing, renew }: { pairing: Pairing; renew: ReactNode }) {
       <QrCode text={pairing.url} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <span className="font-semibold">Scan this in the ClankerGUI app on your phone</span>
-        <span className="text-muted">Without the app, your phone's camera opens it in the browser instead.</span>
+        <span className="text-muted">The app then finds this PC by itself, at home and away, also when addresses change.</span>
         <span className="text-muted tabular-nums">
           Works once, for another {Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}
         </span>
@@ -69,6 +65,47 @@ function PairCode({ pairing, renew }: { pairing: Pairing; renew: ReactNode }) {
         </div>
       </div>
     </div>
+  );
+}
+
+const LINK = "text-fg underline decoration-accent underline-offset-2";
+
+function Way({ title, on, children }: { title: string; on: boolean; children: ReactNode }) {
+  return (
+    <li className="flex items-start gap-3 px-3.5 py-3">
+      <span className={`mt-1.5 size-2 shrink-0 rounded-full ${on ? "bg-ok" : "bg-faint"}`} />
+      <div className="min-w-0 flex-1">
+        <div className="font-semibold">{title}</div>
+        <div className="text-[0.8125rem] text-muted">{children}</div>
+      </div>
+    </li>
+  );
+}
+
+/** The two ways a phone gets here, and what each still needs. */
+function Ways({ status, busy, onHome }: { status: RemoteStatus; busy: boolean; onHome: (atHome: boolean) => void }) {
+  const { tailscale, atHome, addresses } = status;
+  const away = addresses.find((a) => a.kind === "tailscale");
+  const home = addresses.find((a) => a.kind === "lan" && a.url);
+  const site = <button type="button" onClick={() => openLink("https://tailscale.com/download")} className={LINK}>Tailscale</button>;
+  return (
+    <ul className="mt-3 divide-y divide-line rounded-2xl bg-surface">
+      <Way title="From anywhere" on={!!away?.url}>
+        {away?.url ? (
+          <>Through Tailscale, encrypted, at {away.address}. That address stays the same wherever you are. Your phone needs Tailscale switched on too.</>
+        ) : tailscale === "missing" ? (
+          <>Needs {site} on this PC and on your phone, signed in to the same account. Paired phones pick it up the next time they are at home.</>
+        ) : (
+          <>{tailscale === "on" ? "Tailscale is connected. One moment…" : "Tailscale is installed but not connected. Open it and sign in."}</>
+        )}
+      </Way>
+      <Way title="At home, without Tailscale" on={!!home}>
+        {home ? <>On this network only, not encrypted, at {home.address}. </> : atHome ? <>This is another network than the one you allowed. </> : <>Off. </>}
+        {(home || atHome) && <button type="button" disabled={busy} onClick={() => onHome(false)} className={LINK}>Switch off</button>}
+        {!home && atHome && " or "}
+        {!home && <button type="button" disabled={busy} onClick={() => onHome(true)} className={LINK}>{atHome ? "allow this one instead" : "Allow this network"}</button>}
+      </Way>
+    </ul>
   );
 }
 
@@ -101,17 +138,17 @@ export function PhoneAccess() {
     await action().catch((e) => setError(String(e)));
     setBusy(false);
   };
-  const enable = (enabled: boolean, address: string | null) =>
+  const enable = (enabled: boolean, atHome: boolean | null) =>
     run(async () => {
       setPairing(null);
-      setStatus(await api.remoteEnable(enabled, address));
+      setStatus(await api.remoteEnable(enabled, atHome));
     });
   const pair = () => run(async () => setPairing({ ...(await api.remotePair()), madeAt: Date.now() }));
   const pairButton = (name: string) => <Button kind="solid" disabled={busy} onClick={pair}>{name}</Button>;
 
-  const { enabled = false, addresses = [], url = null, devices = [] } = status ?? {};
+  const { enabled = false, addresses = [], devices = [] } = status ?? {};
   const problem = error ?? status?.problem;
-  const served = url && new URL(url).hostname;
+  const url = addresses.some((a) => a.url);
   const waiting = pairing && !devices.some((d) => d.pairedAt >= pairing.madeAt) ? pairing : null;
   return (
     <section aria-labelledby="phone-access">
@@ -146,27 +183,7 @@ export function PhoneAccess() {
       )}
       {enabled && (
         <>
-          <div role="radiogroup" aria-label="Address" className="mt-3 divide-y divide-line rounded-2xl bg-surface">
-            {addresses.map(({ address, kind }) => (
-              <label key={address} className="flex min-h-10 items-center gap-3 px-3.5 py-2">
-                {addresses.length > 1 && (
-                  <input type="radio" name="address" checked={address === served} disabled={busy} onChange={() => enable(true, address)} className="accent-accent" />
-                )}
-                <span className="font-mono text-[0.8125rem]">{address}</span>
-                <span className="flex-1 text-right text-xs text-muted">{KINDS[kind]}</span>
-              </label>
-            ))}
-          </div>
-          {addresses.length > 1 && devices.length > 0 && <p className="mt-1.5 text-xs text-muted">Phones have to be paired again after you change this.</p>}
-          {addresses.length > 0 && addresses.every((a) => a.kind === "lan") && (
-            <p className="mt-1.5 text-xs text-muted">
-              To use it away from home, install{" "}
-              <button type="button" onClick={() => openLink("https://tailscale.com/download")} className="text-fg underline decoration-accent underline-offset-2">
-                Tailscale
-              </button>{" "}
-              on this PC and your phone.
-            </p>
-          )}
+          <Ways status={status!} busy={busy} onHome={(atHome) => enable(true, atHome)} />
           {devices.length > 0 && (
             <ul aria-label="Paired phones" className="mt-4 flex flex-col">
               {devices.map((device) => (

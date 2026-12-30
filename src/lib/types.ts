@@ -432,12 +432,14 @@ export interface RemoteDevice {
 
 export interface RemoteStatus {
   enabled: boolean;
+  /** Whether phones may come in without Tailscale, on the network this was allowed on. */
+  atHome: boolean;
+  /** "off" is installed without being connected. */
+  tailscale: "on" | "off" | "missing";
   /** Why it could not start, if it could not. */
   problem: string | null;
-  /** Addresses a phone could use, best first. */
-  addresses: { address: string; kind: "tailscale" | "lan" }[];
-  /** The one being served, such as http://192.168.1.20:7717. */
-  url: string | null;
+  /** Addresses a phone could use, best first, with where each is served if it is. */
+  addresses: { address: string; kind: "tailscale" | "lan"; url: string | null }[];
   devices: RemoteDevice[];
 }
 

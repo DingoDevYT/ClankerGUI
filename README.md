@@ -14,9 +14,9 @@ A Windows desktop app for Claude Code, with an Android app that controls it from
 
 **[Download for Android](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk)** (Android 10 or newer) if you want your chats on your phone too:
 
-1. Install [Tailscale](https://tailscale.com/download) on the PC and the phone, signed in to the same account. At home, your own Wi-Fi works without it.
+1. To use it away from home, install [Tailscale](https://tailscale.com/download) on the PC and the phone, signed in to the same account. At home, your own Wi-Fi works without it. You can also do this later: a paired phone picks it up by itself the next time it is at home.
 2. In ClankerGUI on the PC, open **Settings → Phone**, switch on **ClankerGUI app on your phone** and choose **Pair a phone**. If Windows Firewall asks, allow it on private networks.
-3. Scan the code inside the phone app.
+3. Scan the code inside the phone app. From then on it finds your PC by itself, also when addresses change.
 
 This is an early version. The phone app has not been tried on many phones yet.
 

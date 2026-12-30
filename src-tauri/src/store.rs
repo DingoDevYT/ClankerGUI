@@ -140,6 +140,16 @@ pub struct Origin {
     pub pinned: bool,
 }
 
+/// Where phones may reach this PC.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RemoteChoice {
+    pub enabled: bool,
+    /// The network it may be used on without Tailscale, by its router. None if there is none, or
+    /// if the router could not be told; then only this address will do.
+    pub home: Option<String>,
+    pub address: Option<String>,
+}
+
 /// A paired phone.
 pub struct Device {
     pub id: String,
@@ -227,6 +237,9 @@ impl Store {
              );",
         )
         .map_err(text)?;
+        if db.prepare("SELECT home FROM remote").is_err() {
+            db.execute_batch("ALTER TABLE remote ADD COLUMN home TEXT").map_err(text)?;
+        }
         for table in ["conversations", "origins"] {
             if db.prepare(&format!("SELECT pinned FROM {table}")).is_err() {
                 db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"))
@@ -451,15 +464,16 @@ impl Store {
         self.run("INSERT OR REPLACE INTO schedules (chat, json) VALUES (?1, ?2)", [chat, &json])
     }
 
-    /// Whether phone access is on, and the address it was given.
-    pub fn remote(&self) -> Result<(bool, Option<String>), String> {
+    pub fn remote(&self) -> Result<RemoteChoice, String> {
         let db = self.0.lock().unwrap();
-        let row = db.query_row("SELECT enabled, address FROM remote", [], |row| Ok((row.get(0)?, row.get(1)?)));
+        let row = db.query_row("SELECT enabled, address, home FROM remote", [], |row| {
+            Ok(RemoteChoice { enabled: row.get(0)?, address: row.get(1)?, home: row.get(2)? })
+        });
         Ok(row.optional().map_err(text)?.unwrap_or_default())
     }
 
-    pub fn save_remote(&self, enabled: bool, address: Option<&str>) -> Result<(), String> {
-        self.run("INSERT OR REPLACE INTO remote (id, enabled, address) VALUES (1, ?1, ?2)", params![enabled, address])
+    pub fn save_remote(&self, RemoteChoice { enabled, address, home }: &RemoteChoice) -> Result<(), String> {
+        self.run("INSERT OR REPLACE INTO remote (id, enabled, address, home) VALUES (1, ?1, ?2, ?3)", params![enabled, address, home])
     }
 
     pub fn devices(&self) -> Result<Vec<Device>, String> {

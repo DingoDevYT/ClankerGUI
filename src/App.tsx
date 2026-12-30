@@ -116,6 +116,13 @@ useApp.subscribe((s, old) => {
   if (s.sidebar && (moved || opened) && isPhone()) useApp.setState({ sidebar: false });
 });
 
+// The Android app opens the page again at another address when the network changes, and reads here where it was.
+if (remote) {
+  useApp.subscribe((s, old) => {
+    if (s.activeId !== old.activeId) history.replaceState(history.state, "", s.activeId ? `#at=${encodeURIComponent(s.activeId)}` : location.pathname);
+  });
+}
+
 const hideSidebar = () => useApp.setState({ sidebar: false });
 const hidePanel = () => useApp.setState({ panel: null });
 

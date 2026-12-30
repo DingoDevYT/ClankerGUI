@@ -67,6 +67,8 @@ class MainActivity : Activity() {
     private var chat: String? = null
     private var busy = false
     private var web: WebView? = null
+    /** Where the page came from. */
+    private var at: Pc? = null
     private var load = Load.NONE
     private var files: ValueCallback<Array<Uri>>? = null
 
@@ -138,6 +140,27 @@ class MainActivity : Activity() {
             goTo(Place.CHATS)
         } else if (place == Place.CHATS && load == Load.NONE && app.status.online) {
             go()
+        } else if (load == Load.DONE) {
+            app.status.pc?.let(::move)
+        }
+    }
+
+    /** The app's own line now runs to another address. The page goes along if its own has stopped working. */
+    private fun move(to: Pc) {
+        val from = at ?: return
+        val paired = app.vault.paired ?: return
+        if (busy || from.origin == to.origin) return
+        busy = true
+        worker.execute {
+            val works = app.network.obstacle(from) == null && reach(app.http, from, paired.token) == Reach.OK
+            main.post {
+                busy = false
+                if (isDestroyed || works || at !== from || app.vault.paired !== paired) return@post
+                // The page notes the open chat in its address, for this moment.
+                chat = chat ?: web?.url?.let(Uri::parse)?.fragment?.takeIf { it.startsWith("at=") }?.drop(3)
+                closePage()
+                go()
+            }
         }
     }
 
@@ -153,49 +176,51 @@ class MainActivity : Activity() {
         val paired = app.vault.paired
         val pairing = pairing
         when {
-            pairing != null -> connect(pairing.pc)
+            pairing != null -> connect(pairing.pcs, null)
             place == Place.PAIR || paired == null -> showPairing()
             place == Place.PHONE -> showPhone(paired)
-            load == Load.DONE -> showPage(paired)
-            load == Load.NONE -> connect(paired.pc)
+            load == Load.DONE -> showPage()
+            load == Load.NONE -> connect(paired.pcs, paired.token)
         }
     }
 
-    private fun connect(pc: Pc) {
+    private fun connect(pcs: List<Pc>, known: String?) {
         if (busy) return
         busy = true
         val code = pairing
         val name = "${Build.MANUFACTURER} ${Build.MODEL}".replaceFirstChar(Char::uppercase)
         worker.execute {
-            var reach = app.network.obstacle(pc) ?: reach(app.http, pc)
+            var found = app.find(pcs, known)
             var token: String? = null
-            if (reach == Reach.OK && code != null) {
+            val pc = found.pc
+            if (pc != null && code != null) {
                 try {
-                    token = pair(app.http, code, name)
+                    token = pair(app.http, pc, code.code, name)
                 } catch (_: IOException) {
-                    reach = Reach.NO_ANSWER
+                    found = Found(null, Reach.NO_ANSWER)
                 }
             }
             main.post {
                 busy = false
-                if (!isDestroyed) connected(pc, code, reach, token)
+                if (!isDestroyed) connected(pcs, known, code, found, token)
             }
         }
     }
 
-    private fun connected(pc: Pc, code: Pairing?, reach: Reach, token: String?) {
+    private fun connected(pcs: List<Pc>, known: String?, code: Pairing?, found: Found, token: String?) {
         val paired = app.vault.paired
+        val pc = found.pc
         when {
-            code !== pairing || (code == null && (paired?.pc !== pc || place != Place.CHATS)) -> go()
-            reach != Reach.OK -> showTrouble(reach, pc)
-            code == null -> loadPage(paired!!)
+            code !== pairing || (code == null && (paired?.token !== known || place != Place.CHATS)) -> go()
+            pc == null -> showTrouble(found.reach, pcs.any { it.needsTailscale })
+            code == null -> loadPage(paired!!, pc)
             token == null -> {
                 pairing = null
                 showPairing(getString(R.string.old_code))
             }
             else -> {
                 closePage()
-                app.pairedWith(Paired(pc, token))
+                app.pairedWith(Paired(listOf(pc) + pcs.filter { it !== pc }, token))
                 goTo(Place.CHATS)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !app.canNotify) {
                     requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 0)
@@ -208,27 +233,29 @@ class MainActivity : Activity() {
 
     // The page
 
-    private fun loadPage(paired: Paired) {
+    private fun loadPage(paired: Paired, pc: Pc) {
         if (WebView.getCurrentWebViewPackage() == null || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             return show(R.drawable.clank_worried, R.string.old_webview_title, getString(R.string.old_webview), Choice(R.string.update) { openStore(WEBVIEW) })
         }
-        load = Load.LOADING
         main.removeCallbacks(giveUp)
         main.postDelayed(giveUp, LOAD_LIMIT)
-        val page = web ?: createPage(paired).also {
+        if (at?.origin != pc.origin) closePage()
+        load = Load.LOADING
+        at = pc
+        val page = web ?: createPage(pc).also {
             web = it
             root.addView(it, 0)
             // Runs in the page before its own code, which looks for the token there.
             val signIn = "if (self === top) localStorage.setItem('token', ${JSONObject.quote(paired.token)})"
-            WebViewCompat.addDocumentStartJavaScript(it, signIn, setOf(paired.pc.origin))
+            WebViewCompat.addDocumentStartJavaScript(it, signIn, setOf(pc.origin))
         }
-        page.loadUrl(address(paired))
+        page.loadUrl(address(pc))
     }
 
-    private fun address(paired: Paired) = "${paired.pc.origin}/" + chat?.let { "#chat=${Uri.encode(it)}" }.orEmpty().also { chat = null }
+    private fun address(pc: Pc) = "${pc.origin}/" + chat?.let { "#chat=${Uri.encode(it)}" }.orEmpty().also { chat = null }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun createPage(paired: Paired) = WebView(this).apply {
+    private fun createPage(pc: Pc) = WebView(this).apply {
         setBackgroundColor(getColor(R.color.graphite))
         overScrollMode = View.OVER_SCROLL_NEVER
         settings.javaScriptEnabled = true
@@ -236,26 +263,27 @@ class MainActivity : Activity() {
         settings.allowFileAccess = false
         settings.allowContentAccess = false
         settings.userAgentString += " ClankerGUI"
-        webViewClient = Page(paired.pc)
+        webViewClient = Page(pc)
         webChromeClient = Picker()
         WebView.setWebContentsDebuggingEnabled(false)
         // onStop() pauses every page at once, including ones made later.
         resumeTimers()
     }
 
-    private fun showPage(paired: Paired) {
+    private fun showPage() {
         screen.visibility = View.GONE
         // Only the part after the # differs, so the page stays loaded.
-        if (chat != null) web?.loadUrl(address(paired))
+        if (chat != null) at?.let { web?.loadUrl(address(it)) }
     }
 
     private fun stumble() {
         load = Load.NONE
-        app.vault.paired?.let { if (place == Place.CHATS) showTrouble(Reach.NO_ANSWER, it.pc) }
+        app.vault.paired?.let { paired -> if (place == Place.CHATS) showTrouble(Reach.NO_ANSWER, paired.pcs.any { it.needsTailscale }) }
     }
 
     private fun closePage() {
         load = Load.NONE
+        at = null
         web?.let {
             root.removeView(it)
             it.destroy()
@@ -389,7 +417,7 @@ class MainActivity : Activity() {
         go()
     }
 
-    private fun showTrouble(reach: Reach, pc: Pc) {
+    private fun showTrouble(reach: Reach, tailscaleKnown: Boolean) {
         val installed = packageManager.getLaunchIntentForPackage(TAILSCALE)
         val tailscale = Choice(if (installed == null) R.string.get_tailscale else R.string.open_tailscale) {
             if (installed == null) openStore(TAILSCALE) else startActivity(installed)
@@ -399,12 +427,14 @@ class MainActivity : Activity() {
             Reach.TAILSCALE_OFF -> Triple(R.drawable.clank_worried, R.string.tailscale_off_title, R.string.tailscale_off)
             Reach.NOT_RUNNING -> Triple(R.drawable.clank_asleep, R.string.not_running_title, R.string.not_running)
             Reach.STRANGER -> Triple(R.drawable.clank_worried, R.string.stranger_title, R.string.stranger)
+            Reach.ONLY_HOME -> Triple(R.drawable.clank_asleep, R.string.only_home_title, R.string.only_home)
+            Reach.OUTDATED -> Triple(R.drawable.clank_worried, R.string.outdated_title, R.string.outdated)
             else -> Triple(R.drawable.clank_asleep, R.string.no_answer_title, R.string.no_answer)
         }
         val again = Choice(R.string.pair_again) { goTo(Place.PAIR) }
         when {
-            reach == Reach.TAILSCALE_OFF -> show(clank, title, getString(text), tailscale, null, again)
-            reach == Reach.NO_ANSWER && pc.needsTailscale -> show(clank, title, getString(text), null, tailscale, again)
+            reach == Reach.TAILSCALE_OFF || reach == Reach.ONLY_HOME -> show(clank, title, getString(text), tailscale, null, again)
+            reach == Reach.NO_ANSWER && tailscaleKnown -> show(clank, title, getString(text), null, tailscale, again)
             else -> show(clank, title, getString(text), null, null, again)
         }
         if (app.onScreen) main.postDelayed(retry, RETRY)
@@ -419,7 +449,7 @@ class MainActivity : Activity() {
         show(
             R.drawable.clank,
             R.string.phone_title,
-            getString(R.string.phone, paired.pc.origin.substringAfter("://")),
+            getString(R.string.phone, paired.pcs.joinToString(" and ", transform = Pc::address)),
             Choice(R.string.done) { goTo(Place.CHATS) },
             unlimited.takeIf { limited && app.alerts },
             Choice(R.string.other_pc) { goTo(Place.PAIR) },

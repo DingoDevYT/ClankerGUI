@@ -80,7 +80,8 @@ export const api = {
   morningReports: () => call<MorningReport[]>("morning_reports"),
 
   remoteStatus: () => call<RemoteStatus>("remote_status"),
-  remoteEnable: (enabled: boolean, address: string | null) => call<RemoteStatus>("remote_enable", { enabled, address }),
+  /** `atHome` allows the network the PC is on to be used without Tailscale; null leaves that as it is. */
+  remoteEnable: (enabled: boolean, atHome: boolean | null) => call<RemoteStatus>("remote_enable", { enabled, atHome }),
   remotePair: () => call<Pairing>("remote_pair"),
   remoteRevoke: (id: string) => call<RemoteStatus>("remote_revoke", { id }),
 

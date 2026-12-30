@@ -13,9 +13,10 @@ interface Timer {
     fun clear()
 }
 
-/** [blocked] says why there is no point in trying right now. */
+/** [blocked] says what is in the way, if it is known. [pc] is the address the line runs to. */
 data class Status(
     val online: Boolean = false,
+    val pc: Pc? = null,
     val blocked: Reach? = null,
     val working: Int = 0,
     val asks: List<Ask> = emptyList(),
@@ -32,6 +33,7 @@ private const val FRESH = 25_000L
 /** A link that breaks sooner than this keeps backing off, so a PC that hangs up at once is not hammered. */
 private const val STEADY = 60_000L
 private const val NOT_PAIRED = 4401
+private val IN_THE_WAY = setOf(Reach.OFFLINE, Reach.TAILSCALE_OFF, Reach.ONLY_HOME, Reach.OUTDATED)
 
 /** The app's own line to the PC, for alerts. Everything in it, callbacks included, happens inside [serial]. */
 class Link(
@@ -39,14 +41,20 @@ class Link(
     private val timer: Timer,
     private val serial: (() -> Unit) -> Unit,
     private val clock: () -> Long,
-    private val obstacle: (Pc) -> Reach?,
+    /** Looks for the PC at all its addresses, which takes a moment, and answers in [serial]. */
+    private val find: (Paired, (Found) -> Unit) -> Unit,
     private val changed: (Status) -> Unit,
+    /** The PC says where it can be found from now on. */
+    private val moved: (Paired, List<Pc>) -> Unit,
     private val refused: (Paired) -> Unit,
 ) {
     private var paired: Paired? = null
     private var onScreen = false
     private var chats = Chats()
     private var socket: WebSocket? = null
+    /** Counts up with every try, so that an answer to an earlier one is left alone. */
+    private var attempt = 0
+    private var at: Pc? = null
     private var online = false
     private var blocked: Reach? = null
     private var delay = FIRST_DELAY
@@ -87,12 +95,24 @@ class Link(
     private fun open() {
         val paired = paired ?: return
         drop()
-        blocked = obstacle(paired.pc)
-        // Whatever is in the way, the network changes when it goes, and that calls wake().
-        if (blocked == null) {
-            timer.set(CONNECT_LIMIT, ::lost)
-            val request = Request.Builder().url("${paired.pc.origin}/ws").header("Origin", paired.pc.origin).build()
-            socket = sockets.newWebSocket(request, Listener(paired))
+        timer.set(CONNECT_LIMIT, ::lost)
+        val mine = attempt
+        find(paired) { if (mine == attempt) arrive(paired, it) }
+        report()
+    }
+
+    private fun arrive(paired: Paired, found: Found) {
+        blocked = found.reach.takeIf { it in IN_THE_WAY }
+        val pc = found.pc
+        when {
+            pc != null -> {
+                timer.set(CONNECT_LIMIT, ::lost)
+                at = pc
+                socket = sockets.newWebSocket(Request.Builder().url("${pc.origin}/ws").header("Origin", pc.origin).build(), Listener(paired))
+            }
+            found.tried -> lost()
+            // Whatever is in the way, the network changes when it goes, and that calls wake().
+            else -> timer.clear()
         }
         report()
     }
@@ -101,7 +121,9 @@ class Link(
         timer.clear()
         socket?.cancel()
         socket = null
+        at = null
         online = false
+        attempt++
     }
 
     private fun lost() {
@@ -117,10 +139,14 @@ class Link(
         if (left > 0) timer.set(left, ::listen) else lost()
     }
 
-    private fun receive(text: String) {
+    private fun receive(paired: Paired, text: String) {
         heard = clock()
         try {
             val message = JSONObject(text)
+            message.optJSONArray("addresses")?.let { all ->
+                val now = (0 until all.length()).mapNotNull { Pc.parse(all.optString(it))?.first }
+                if (now.isNotEmpty()) moved(paired, now)
+            }
             message.optJSONObject("event")?.let { chats.event(it) }
             message.optJSONObject("snapshot")?.let {
                 chats.snapshot(it)
@@ -142,7 +168,7 @@ class Link(
 
     private fun report() {
         if (onScreen) chats.forgetEnds()
-        val status = Status(online, blocked, chats.working, chats.asks, chats.ends)
+        val status = Status(online, at.takeIf { online }, blocked, chats.working, chats.asks, chats.ends)
         if (status == reported) return
         reported = status
         changed(status)
@@ -155,7 +181,7 @@ class Link(
             webSocket.send(JSONObject().put("token", paired.token).put("alerts", true).toString())
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) = on(webSocket) { receive(text) }
+        override fun onMessage(webSocket: WebSocket, text: String) = on(webSocket) { receive(paired, text) }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)

@@ -40,7 +40,10 @@ class LinkTest {
     private var obstacle: Reach? = null
     private var status = Status()
     private var refused: Paired? = null
-    private val paired = Paired(Pc.parse("http://100.64.0.1:7717")!!.first, "secret")
+    private val paired = Paired(listOf(Pc.parse("http://100.64.0.1:7717")!!.first, Pc.parse("http://192.168.1.20:7717")!!.first), "secret")
+    /** Where the PC is found. */
+    private var place = 0
+    private var moved = emptyList<String>()
 
     private val timer = object : Timer {
         override fun set(ms: Long, action: () -> Unit) {
@@ -51,7 +54,9 @@ class LinkTest {
             due = null
         }
     }
-    private val link = Link({ request, listener -> FakeSocket(request, listener).also(sockets::add) }, timer, { it() }, { now }, { obstacle }, { status = it }, { refused = it })
+    private val link = Link({ request, listener -> FakeSocket(request, listener).also(sockets::add) }, timer, { it() }, { now }, ::find, { status = it }, { _, pcs -> moved = pcs.map(Pc::origin) }, { refused = it })
+
+    private fun find(paired: Paired, done: (Found) -> Unit) = done(obstacle?.let { Found(null, it, tried = it == Reach.NO_ANSWER) } ?: Found(paired.pcs[place], Reach.OK))
 
     /** Lets time pass until the timer runs, and says how long that took. */
     private fun ring(): Long {
@@ -173,6 +178,33 @@ class LinkTest {
         link.use(null, false)
         assertFalse(socket.open)
         assertNull(due)
+    }
+
+    @Test
+    fun `goes to wherever the PC is now`() {
+        connect()
+        assertEquals("http://100.64.0.1:7717", status.pc?.origin)
+        place = 1
+        link.wake(true)
+        assertNull(status.pc)
+        assertEquals("http://192.168.1.20:7717/ws", "${socket.request().url}")
+        socket.accept()
+        socket.say(snapshot())
+        assertEquals("http://192.168.1.20:7717", status.pc?.origin)
+        socket.say("""{"addresses":["http://100.64.0.9:7717","http://evil.com","http://192.168.1.31:7717"]}""")
+        assertEquals(listOf("http://100.64.0.9:7717", "http://192.168.1.31:7717"), moved)
+        assertTrue(status.online)
+    }
+
+    @Test
+    fun `keeps trying when only some addresses are in the way`() {
+        obstacle = Reach.NO_ANSWER
+        link.use(paired, false)
+        assertEquals(listOf<Long>(1, 2, 4), List(3) { ring() / 1000 })
+        assertEquals(0, sockets.size)
+        obstacle = null
+        ring()
+        assertEquals(1, sockets.size)
     }
 
     @Test

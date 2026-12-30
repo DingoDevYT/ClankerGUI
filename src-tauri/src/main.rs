@@ -279,9 +279,9 @@ fn remote_status(remote: State<Arc<Remote>>) -> Result<RemoteStatus, String> {
 async fn remote_enable(
     remote: State<'_, Arc<Remote>>,
     enabled: bool,
-    address: Option<String>,
+    at_home: Option<bool>,
 ) -> Result<RemoteStatus, String> {
-    remote.enable(enabled, address).await
+    remote.enable(enabled, at_home).await
 }
 
 #[tauri::command(async)]

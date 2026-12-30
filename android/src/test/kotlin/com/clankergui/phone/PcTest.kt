@@ -18,13 +18,55 @@ class PcTest {
     @Test
     fun `reads the link in the code`() {
         val pairing = Pairing.parse(" http://100.101.102.103:7717/#pair=$CODE\n")!!
-        assertEquals("http://100.101.102.103:7717" to CODE, pairing.pc.origin to pairing.code)
-        assertEquals("http://my-pc.tail1a2b.ts.net:7717", Pairing.parse("http://My-PC.tail1a2b.ts.net:7717/#pair=$CODE")!!.pc.origin)
+        assertEquals("http://100.101.102.103:7717" to CODE, pairing.pcs.single().origin to pairing.code)
+        val both = Pairing.parse("http://My-PC.tail1a2b.ts.net:7717/#pair=$CODE&at=192.168.1.20:7717,evil.com:7717")!!
+        assertEquals(CODE to listOf("http://my-pc.tail1a2b.ts.net:7717", "http://192.168.1.20:7717"), both.code to both.pcs.map(Pc::origin))
+    }
+
+    private fun pc(host: String) = Pc.parse("http://$host:7717")!!.first
+
+    @Test
+    fun `the first address that works wins, and a better one gets a head start`() {
+        val (road, home) = pc("100.64.0.1") to pc("192.168.1.20")
+        fun found(vararg reaches: Pair<Pc, Reach>) = find(reaches.map { it.first }, 60) { asked -> reaches.first { it.first === asked }.second }
+        assertEquals(road, found(road to Reach.OK, home to Reach.OK).pc)
+        assertEquals(home, found(road to Reach.NO_ANSWER, home to Reach.OK).pc)
+        val slow = find(listOf(road, home), 60) { if (it === road) Reach.OK.also { Thread.sleep(400) } else Reach.OK }
+        assertEquals(home, slow.pc)
+        val nothing = found(road to Reach.NOT_RUNNING, home to Reach.STRANGER)
+        assertEquals(null to Reach.NOT_RUNNING, nothing.pc to nothing.reach)
+    }
+
+    @Test
+    fun `only the PC that knows the token can prove it, and only for its own address`() {
+        // The same line is in the tests of src-tauri/src/remote.rs.
+        assertEquals("tDaU0mvlS3tyxfcT_2DIqDac2qJoY47kNSdsT42u1os", proof("secret", "abc", "100.64.0.1:7717"))
+        val others = listOf(proof("other", "abc", "100.64.0.1:7717"), proof("secret", "abd", "100.64.0.1:7717"), proof("secret", "abc", "192.168.1.20:7717"))
+        assertFalse("tDaU0mvlS3tyxfcT_2DIqDac2qJoY47kNSdsT42u1os" in others)
+    }
+
+    @Test
+    fun `new addresses take the place of old ones of the same kind`() {
+        fun origins(old: List<String>, now: List<String>) = merged(old.map(::pc), now.map(::pc)).map(Pc::address)
+        assertEquals(listOf("192.168.1.31:7717"), origins(listOf("192.168.1.20"), listOf("192.168.1.31")))
+        // Tailscale is still starting on the PC.
+        assertEquals(listOf("192.168.1.31:7717", "100.64.0.1:7717"), origins(listOf("100.64.0.1", "192.168.1.20"), listOf("192.168.1.31")))
+        assertEquals(listOf("100.64.0.1:7717", "192.168.1.20:7717"), origins(listOf("192.168.1.20"), listOf("100.64.0.1", "192.168.1.20")))
+    }
+
+    @Test
+    fun `looks around only on a home network`() {
+        val near = pc("192.168.1.20").neighbours()
+        assertEquals(253, near.size)
+        assertEquals("http://192.168.1.1:7717" to "http://192.168.1.254:7717", near.first().origin to near.last().origin)
+        assertEquals(emptyList<Pc>(), pc("100.64.0.1").neighbours())
+        assertTrue(pc("192.168.1.20").isNear("192.168.1.77"))
+        assertFalse(pc("192.168.1.20").isNear("192.168.2.77") || pc("100.64.0.1").isNear("100.64.0.7"))
     }
 
     @Test
     fun `needs a code to pair`() {
-        for (end in listOf("", "/", "/#pair=", "/#pair=short", "/#pair=$CODE&x=1", "/#pair=$CODE#", "/#PAIR=$CODE", "/x#pair=$CODE", "/?a#pair=$CODE")) {
+        for (end in listOf("", "/", "/#pair=", "/#pair=short", "/#pair=$CODE&x=1", "/#pair=$CODE&at=", "/#pair=$CODE&at=http://10.0.0.1", "/#pair=$CODE#", "/#PAIR=$CODE", "/x#pair=$CODE", "/?a#pair=$CODE")) {
             assertNull(end, Pairing.parse("http://100.101.102.103:7717$end"))
         }
     }

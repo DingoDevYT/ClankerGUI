@@ -19,11 +19,16 @@ import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.net.NetworkInterface
+import java.net.SocketException
 import java.security.KeyStore
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+private const val SWEEP_AGAIN = 60_000L
 
 /** Everything that outlives a single screen: the paired PC, the link to it and what it last said. */
 class App : Application() {
@@ -34,10 +39,13 @@ class App : Application() {
         getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "clankergui:link").apply { setReferenceCounted(false) }
     }
     private val link: Link by lazy {
-        Link(http, alarm, { serial.post(it) }, SystemClock::elapsedRealtime, network::obstacle, ::changed) { from ->
+        Link(http, alarm, { serial.post(it) }, SystemClock::elapsedRealtime, ::look, ::changed, ::moved) { from ->
             main.post { if (vault.paired === from) forget(refused = true) }
         }
     }
+
+    private val seekers = Executors.newCachedThreadPool()
+    private var sweptAt = -SWEEP_AGAIN
 
     val http by lazy(::ownClient)
     val vault by lazy { Vault(this) }
@@ -62,6 +70,47 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         network.watch()
+    }
+
+    /** Asks at every address that could work right now, and why not if none does. Not for the main thread. */
+    fun find(pcs: List<Pc>, token: String?): Found {
+        val obstacles = pcs.associateWith(network::obstacle)
+        val open = pcs.filter { obstacles[it] == null }
+        if (open.isEmpty()) return Found(null, obstacles.values.filterNotNull().min(), tried = false)
+        val found = find(open) { reach(http, it, token) }
+        if (found.pc != null) return found
+        token?.let { sweep(pcs, it) }?.let { return Found(it, Reach.OK) }
+        val reasons = listOf(found.reach) + obstacles.values.filterNotNull()
+        val homeOnly = Reach.ONLY_HOME.takeIf { found.reach == Reach.NO_ANSWER && pcs.none { it.needsTailscale } }
+        return Found(null, homeOnly ?: reasons.min())
+    }
+
+    /** Only at home, only with someone waiting, and only now and then. */
+    private fun sweep(pcs: List<Pc>, token: String): Pc? {
+        val now = SystemClock.elapsedRealtime()
+        val near = pcs.find { pc -> network.own().any(pc::isNear) } ?: return null
+        synchronized(this) {
+            if (!onScreen || now - sweptAt < SWEEP_AGAIN) return null
+            sweptAt = now
+        }
+        return sweep(http, near, token)
+    }
+
+    private fun look(paired: Paired, done: (Found) -> Unit) {
+        seekers.execute {
+            val found = find(paired.pcs, paired.token)
+            serial.post { done(found) }
+        }
+    }
+
+    private fun moved(paired: Paired, now: List<Pc>) {
+        main.post {
+            val next = merged(paired.pcs, now)
+            if (vault.paired === paired && next.map(Pc::origin) != paired.pcs.map(Pc::origin)) {
+                paired.pcs = next
+                vault.save()
+            }
+        }
     }
 
     fun pairedWith(paired: Paired) {
@@ -172,6 +221,13 @@ class Networks(context: Context, private val handler: Handler, private val chang
         else -> null
     }
 
+    /** This phone's own addresses. */
+    fun own(): List<String> = try {
+        NetworkInterface.getNetworkInterfaces().asSequence().flatMap { it.inetAddresses.asSequence() }.mapNotNull { it.hostAddress }.toList()
+    } catch (_: SocketException) {
+        emptyList()
+    }
+
     private fun waysOf(found: NetworkCapabilities?) = WAYS.filter { found?.hasTransport(it) == true }.toSet()
 
     override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -201,8 +257,11 @@ class Vault(context: Context) {
     var paired: Paired? = prefs.getString("paired", null)?.let(::open)
         set(value) {
             field = value
-            prefs.edit().putString("paired", value?.let(::seal)).apply()
+            save()
         }
+
+    /** After the addresses in [paired] have changed. */
+    fun save() = prefs.edit().putString("paired", paired?.let(::seal)).apply()
 
     private fun key(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -217,14 +276,14 @@ class Vault(context: Context) {
 
     private fun seal(paired: Paired): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
-        return Base64.encodeToString(cipher.iv + cipher.doFinal("${paired.pc.origin}\n${paired.token}".toByteArray()), Base64.NO_WRAP)
+        return Base64.encodeToString(cipher.iv + cipher.doFinal("${paired.pcs.joinToString(" ", transform = Pc::origin)}\n${paired.token}".toByteArray()), Base64.NO_WRAP)
     }
 
     private fun open(sealed: String): Paired? = try {
         val bytes = Base64.decode(sealed, Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12)) }
-        val (origin, token) = String(cipher.doFinal(bytes, 12, bytes.size - 12)).split('\n')
-        Pc.parse(origin)?.let { (pc) -> Paired(pc, token) }
+        val (origins, token) = String(cipher.doFinal(bytes, 12, bytes.size - 12)).split('\n')
+        origins.split(' ').mapNotNull { Pc.parse(it)?.first }.takeIf { it.isNotEmpty() }?.let { Paired(it, token) }
     } catch (_: Exception) {
         // Android drops the key in rare cases, such as a restore. Pairing again fixes it.
         null

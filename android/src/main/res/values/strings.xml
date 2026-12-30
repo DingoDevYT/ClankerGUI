@@ -23,8 +23,12 @@
     <string name="not_running">Open it on the PC and check that it is switched on in Settings, then Phone. I\'ll keep trying.</string>
     <string name="no_answer_title">I can\'t reach your PC</string>
     <string name="no_answer">It\'s probably asleep, or ClankerGUI is closed. I\'ll keep trying.</string>
-    <string name="stranger_title">That isn\'t ClankerGUI</string>
-    <string name="stranger">Something else answered at your PC\'s address. If the address has changed, pair again.</string>
+    <string name="stranger_title">That isn\'t your PC</string>
+    <string name="stranger">Something else answered at your PC\'s address, so I kept your key to myself. I\'ll keep looking.</string>
+    <string name="only_home_title">Your PC is only in reach at home</string>
+    <string name="only_home">To get there from anywhere, install Tailscale on your PC and on this phone, signed in to the same account. The next time this phone is at home, I\'ll pick up the rest by myself.</string>
+    <string name="outdated_title">Your PC needs an update first</string>
+    <string name="outdated">This app is newer than ClankerGUI on your PC. Choose Update now there and I\'ll carry on by myself.</string>
     <string name="pair_again">Pair again</string>
     <string name="old_webview_title">One update first</string>
     <string name="old_webview">Android System WebView on this phone is too old to show ClankerGUI.</string>
@@ -32,7 +36,7 @@
 
     <string name="phone_shortcut">Alerts and pairing</string>
     <string name="phone_title">On this phone</string>
-    <string name="phone">Paired with %1$s</string>
+    <string name="phone">Paired with your PC at %1$s</string>
     <string name="alerts">Alerts in the background</string>
     <string name="unlimited">Don\'t let Android pause alerts</string>
     <string name="other_pc">Pair with another PC</string>
@@ -44,6 +48,8 @@
     <string name="link_searching">Looking for your PC</string>
     <string name="link_offline">This phone is offline</string>
     <string name="link_tailscale_off">Tailscale is off, so alerts are paused</string>
+    <string name="link_only_home">Away from home, so alerts are paused</string>
+    <string name="link_outdated">Update ClankerGUI on your PC</string>
     <string name="link_quiet">Connected to your PC</string>
     <plurals name="link_working">
         <item quantity="one">Connected to your PC, %d chat working</item>

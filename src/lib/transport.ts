@@ -88,7 +88,8 @@ export function phone(): Transport {
         clearTimeout(timer);
         timer = setTimeout(open, SILENCE);
       }
-      if (message.ping) return;
+      // The Android app keeps the addresses this comes with; the page stays at its own.
+      if (message.ping || (message.addresses && !message.snapshot)) return;
       if (message.event) return handlers.event(message.event);
       if (message.snapshot) {
         delay = FIRST_DELAY;
@@ -156,7 +157,7 @@ export function phone(): Transport {
       const wake = () => localStorage.getItem(TOKEN) && open();
       addEventListener("online", wake);
       document.addEventListener("visibilitychange", () => (document.hidden ? rest() : wake()));
-      const code = () => /^#pair=(.+)/.exec(location.hash)?.[1];
+      const code = () => /^#pair=([^&]+)/.exec(location.hash)?.[1];
       // Opening a pairing link in a tab that already shows the app does not load the page again by itself.
       addEventListener("hashchange", () => code() && location.reload());
       const first = code();

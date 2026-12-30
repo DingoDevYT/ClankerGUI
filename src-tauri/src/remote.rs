@@ -1,6 +1,7 @@
 //! Serves the app to paired phones. docs/remote.md describes the link and its limits.
 
 use std::{
+    collections::HashMap,
     future::ready,
     net::{IpAddr, Ipv4Addr},
     sync::{Arc, Mutex},
@@ -20,7 +21,10 @@ use axum::{
     routing::{get, post},
     serve::ListenerExt,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use ipconfig::OperStatus;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -30,18 +34,22 @@ use tokio::{
     net::TcpListener,
     process::Command,
     select,
-    sync::mpsc::{Sender, channel},
+    sync::{
+        mpsc::{Sender, channel},
+        watch,
+    },
     task::{JoinHandle, spawn_blocking},
     time::{Instant, interval, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
+use windows_sys::Win32::NetworkManagement::IpHelper::SendARP;
 
 use crate::{
     PREVIEW_CONNECTIONS, PREVIEW_CSP,
     conversation::{has_attachment, has_change},
     hub::{Client, Hub, SendRequest},
     read_text,
-    store::Device,
+    store::{Device, RemoteChoice},
     styles::{ADDON_HEADERS, Styles},
     util::{now_ms, random},
 };
@@ -67,10 +75,22 @@ const APP_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' '
 /// Finds a file of the web app, with its content type.
 pub type Assets = Box<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
 
-#[derive(Serialize)]
+/// One of this PC's addresses that a phone could use.
+#[derive(Clone)]
 pub struct Address {
     address: String,
+    /// "tailscale" or "lan".
     kind: &'static str,
+    /// What the router of its network is known by.
+    network: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Offered {
+    address: String,
+    kind: &'static str,
+    /// Where it is being served, if it is.
+    url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -84,11 +104,15 @@ struct RemoteDevice {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteStatus {
     enabled: bool,
+    /// Whether phones may come in without Tailscale, on the network this was allowed on.
+    at_home: bool,
+    /// "on", "off" when it is installed without being connected, or "missing".
+    tailscale: &'static str,
     problem: Option<String>,
-    addresses: Vec<Address>,
-    url: Option<String>,
+    addresses: Vec<Offered>,
     devices: Vec<RemoteDevice>,
 }
 
@@ -120,18 +144,43 @@ fn addresses() -> Vec<Address> {
         }
         let name = format!("{} {}", adapter.friendly_name(), adapter.description());
         let has_gateway = !adapter.gateways().is_empty();
+        let router = adapter.gateways().iter().find_map(|ip| if let IpAddr::V4(ip) = ip { Some(*ip) } else { None });
         for ip in adapter.ip_addresses() {
             if let IpAddr::V4(ip) = ip
                 && let Some(kind) = kind(*ip, &name, has_gateway)
             {
-                found.push((kind == "lan", !has_gateway, Address { address: ip.to_string(), kind }));
+                let network = router.filter(|_| kind == "lan").and_then(network_of);
+                found.push((kind == "lan", !has_gateway, Address { address: ip.to_string(), kind, network }));
             }
         }
     }
     found.sort_by_key(|(lan, no_gateway, _)| (*lan, *no_gateway));
-    // Lets a test build be tried from a browser on this PC, with no firewall in between.
-    let this_pc = cfg!(debug_assertions).then(|| Address { address: "127.0.0.1".into(), kind: "lan" });
+    // Lets a test build be tried at an address of this PC that only it can reach, such as 127.0.0.1.
+    let trying = std::env::var("CLANKERGUI_TRY_AT").ok().filter(|_| cfg!(debug_assertions));
+    if trying.is_some() {
+        found.clear();
+    }
+    let this_pc = trying.map(|address| Address { address, kind: "lan", network: Some("this pc".into()) });
     found.into_iter().map(|(_, _, address)| address).chain(this_pc).collect()
+}
+
+/// What a network is known by: the hardware address of its router. Addresses such as 192.168.0.1
+/// are the same in many homes and cafes, and this one is not.
+fn network_of(router: Ipv4Addr) -> Option<String> {
+    static KNOWN: Mutex<Vec<(Ipv4Addr, Instant, String)>> = Mutex::new(vec![]);
+    let mut known = KNOWN.lock().unwrap();
+    known.retain(|(_, at, _)| at.elapsed() < Duration::from_secs(60));
+    if let Some((.., network)) = known.iter().find(|(ip, ..)| *ip == router) {
+        return Some(network.clone());
+    }
+    let (mut found, mut length) = ([0u8; 8], 8);
+    let answer = unsafe { SendARP(u32::from_ne_bytes(router.octets()), 0, found.as_mut_ptr().cast(), &mut length) };
+    let network: String = found[..(length as usize).min(8)].iter().map(|byte| format!("{byte:02x}")).collect();
+    if answer != 0 || network.len() < 12 {
+        return None;
+    }
+    known.push((router, Instant::now(), network.clone()));
+    Some(network)
 }
 
 /// The PC's name on its Tailscale network, if phones there can look it up.
@@ -152,8 +201,15 @@ async fn tailscale_name(address: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Serving {
-    server: Option<Arc<Server>>,
+    /// Best first.
+    servers: Vec<(Address, Arc<Server>)>,
     problem: Option<String>,
+}
+
+/// One address being served.
+struct Running {
+    server: Arc<Server>,
+    task: JoinHandle<()>,
 }
 
 /// Phone access as the desktop sees it: switched on or off, paired and revoked.
@@ -165,6 +221,20 @@ pub struct Remote {
     port: u16,
     task: tokio::sync::Mutex<Option<(CancellationToken, JoinHandle<()>)>>,
     serving: Mutex<Serving>,
+    /// Works at every address.
+    code: Arc<Mutex<Option<Code>>>,
+    /// Where phones can find this PC, best first. They are told when it changes.
+    known: watch::Sender<Vec<String>>,
+}
+
+/// Whether phones may use an address. Tailscale only lets in the owner's own devices, wherever
+/// they are. Any other network has to be the one that was chosen, whatever address it gives.
+fn allows(choice: &RemoteChoice, address: &Address) -> bool {
+    address.kind == "tailscale"
+        || match &choice.home {
+            Some(home) => address.network.as_ref() == Some(home),
+            None => choice.address.as_ref() == Some(&address.address),
+        }
 }
 
 impl Remote {
@@ -181,6 +251,8 @@ impl Remote {
             port,
             task: Default::default(),
             serving: Mutex::default(),
+            code: Default::default(),
+            known: watch::Sender::default(),
         })
     }
 
@@ -192,27 +264,41 @@ impl Remote {
             paired_at: d.paired_at,
             last_seen_at: d.last_seen_at,
         });
+        let choice = self.hub.store.remote()?;
+        let all = (self.addresses)();
         let serving = self.serving.lock().unwrap();
+        let url = |address: &str| serving.servers.iter().find(|(a, _)| a.address == address).map(|(_, server)| server.url());
+        let connected = all.iter().any(|a| a.kind == "tailscale");
         Ok(RemoteStatus {
-            enabled: self.hub.store.remote()?.0,
+            enabled: choice.enabled,
+            at_home: choice.home.is_some() || all.iter().any(|a| a.kind == "lan" && choice.address.as_ref() == Some(&a.address)),
+            tailscale: if connected { "on" } else if std::path::Path::new(TAILSCALE).is_file() { "off" } else { "missing" },
             problem: serving.problem.clone(),
-            addresses: (self.addresses)(),
-            url: serving.server.as_ref().map(|s| s.url()),
+            addresses: all.iter().map(|a| Offered { address: a.address.clone(), kind: a.kind, url: url(&a.address) }).collect(),
             devices: devices.collect(),
         })
     }
 
-    /// Without an address, the best one is chosen. It is kept, so phone access never moves
-    /// to another network by itself.
-    pub async fn enable(self: &Arc<Self>, enabled: bool, address: Option<String>) -> Result<RemoteStatus, String> {
-        let address = match enabled {
-            true => {
-                let found = (self.addresses)().into_iter().find(|a| address.as_ref().is_none_or(|w| *w == a.address));
-                Some(found.ok_or("This PC has no such address for a phone to use.")?.address)
+    /// `at_home` allows the network this PC is on now to be used without Tailscale, or no network
+    /// at all. Left out, that stays as it is, and the first time it is allowed.
+    pub async fn enable(self: &Arc<Self>, enabled: bool, at_home: Option<bool>) -> Result<RemoteStatus, String> {
+        let old = self.hub.store.remote()?;
+        let first = old == RemoteChoice::default();
+        let mut choice = RemoteChoice { enabled, ..old };
+        match at_home.or((first && enabled).then_some(true)) {
+            Some(true) => {
+                let here = (self.addresses)();
+                let lan = here.iter().find(|address| address.kind == "lan");
+                if here.is_empty() || (lan.is_none() && !first) {
+                    return Err("This PC has no such address for a phone to use.".into());
+                }
+                choice.home = lan.and_then(|lan| lan.network.clone());
+                choice.address = lan.map(|lan| lan.address.clone());
             }
-            false => self.hub.store.remote()?.1,
-        };
-        self.hub.store.save_remote(enabled, address.as_deref())?;
+            Some(false) => (choice.home, choice.address) = (None, None),
+            None => {}
+        }
+        self.hub.store.save_remote(&choice)?;
         self.apply().await?;
         self.status()
     }
@@ -225,77 +311,92 @@ impl Remote {
             let _ = old.await;
         }
         *self.serving.lock().unwrap() = Serving::default();
-        if let (true, Some(address)) = self.hub.store.remote()? {
-            let stop = CancellationToken::new();
-            let first = self.listen(&address, &stop).await;
-            let serving = self.clone().keep_serving(address, stop.clone(), first);
-            *task = Some((stop, tokio::spawn(serving)));
+        let choice = self.hub.store.remote()?;
+        if choice.enabled {
+            let (stop, mut running) = (CancellationToken::new(), HashMap::new());
+            self.look(&choice, &stop, &mut running).await;
+            *task = Some((stop.clone(), tokio::spawn(self.clone().keep_looking(choice, stop, running))));
         }
         Ok(())
     }
 
-    /// Serves the address whenever this PC has it, which it may not during sleep, after a
-    /// network change, or before Tailscale has started.
-    async fn keep_serving(
-        self: Arc<Self>,
-        address: String,
-        stop: CancellationToken,
-        mut listening: Option<(TcpListener, Arc<Server>)>,
-    ) {
-        while !stop.is_cancelled() {
-            if let Some((listener, server)) = listening {
-                select! {
-                    _ = serve(listener, server.clone()) => {}
-                    _ = self.lost(&address) => {}
-                    _ = stop.cancelled() => {}
-                }
-                server.stop.cancel();
-            } else {
-                select! {
-                    _ = sleep(RECHECK_EVERY) => {}
-                    _ = stop.cancelled() => {}
+    /// Follows this PC's addresses, which change with networks, sleep and routers, and when
+    /// Tailscale starts or stops.
+    async fn keep_looking(self: Arc<Self>, mut choice: RemoteChoice, stop: CancellationToken, mut running: HashMap<String, Running>) {
+        while select! { _ = sleep(RECHECK_EVERY) => true, _ = stop.cancelled() => false } {
+            // From before networks were told apart: the one it was switched on in is home.
+            if choice.home.is_none() && choice.address.is_some() {
+                let here = (self.addresses)().into_iter().find(|a| a.kind == "lan" && Some(&a.address) == choice.address.as_ref());
+                choice.home = here.and_then(|address| address.network);
+                if choice.home.is_some() {
+                    let _ = self.hub.store.save_remote(&choice);
                 }
             }
-            listening = if stop.is_cancelled() { None } else { self.listen(&address, &stop).await };
+            self.look(&choice, &stop, &mut running).await;
+        }
+        for Running { server, task } in running.into_values() {
+            server.stop.cancel();
+            let _ = task.await;
         }
     }
 
-    async fn listen(&self, address: &str, stop: &CancellationToken) -> Option<(TcpListener, Arc<Server>)> {
-        let port = self.port;
-        let result = async {
-            // Only an address from the list will do, so this can never open every network.
-            let found = (self.addresses)().into_iter().find(|a| a.address == address);
-            let found = found.ok_or_else(|| format!("This PC does not have the address {address} right now."))?;
-            let listener = TcpListener::bind((address, port)).await;
-            let listener = listener.map_err(|e| format!("Could not use {address}:{port}: {e}"))?;
-            let name = if found.kind == "tailscale" { tailscale_name(address).await } else { None };
-            let hosts = name.into_iter().chain([address.into()]).map(|host| format!("{host}:{port}"));
-            Ok((listener, self.server(hosts.collect(), stop.child_token())))
-        };
-        let result: Result<_, String> = result.await;
-        *self.serving.lock().unwrap() = Serving {
-            server: result.as_ref().ok().map(|(_, server)| server.clone()),
-            problem: result.as_ref().err().cloned(),
-        };
-        result.ok()
+    /// Serves every address phones may use, and lets go of those this PC no longer has.
+    async fn look(&self, choice: &RemoteChoice, stop: &CancellationToken, running: &mut HashMap<String, Running>) {
+        let here: Vec<Address> = (self.addresses)().into_iter().filter(|address| allows(choice, address)).collect();
+        let gone = |address: &String, running: &Running| running.task.is_finished() || here.iter().all(|a| a.address != *address);
+        for (_, Running { server, .. }) in running.extract_if(|address, running| gone(address, running)) {
+            server.stop.cancel();
+        }
+        let mut problem = None;
+        for address in &here {
+            if running.contains_key(&address.address) {
+                continue;
+            }
+            match self.listen(address, stop).await {
+                Ok((listener, server)) => {
+                    let task = tokio::spawn(serve(listener, server.clone()));
+                    running.insert(address.address.clone(), Running { server, task });
+                }
+                Err(message) => problem = Some(message),
+            }
+        }
+        if here.is_empty() {
+            problem = Some("There is no network right now that phones may use.".into());
+        }
+        let servers: Vec<_> =
+            here.into_iter().filter_map(|a| running.get(&a.address).map(|running| (a, running.server.clone()))).collect();
+        let urls: Vec<String> = servers.iter().map(|(_, server)| server.url()).collect();
+        *self.serving.lock().unwrap() = Serving { servers, problem };
+        self.known.send_if_modified(|known| {
+            let changed = *known != urls && !urls.is_empty();
+            if changed {
+                *known = urls;
+            }
+            changed
+        });
     }
 
-    /// Returns once this PC no longer has the address.
-    async fn lost(&self, address: &str) {
-        while (self.addresses)().iter().any(|a| a.address == address) {
-            sleep(RECHECK_EVERY).await;
-        }
+    async fn listen(&self, address: &Address, stop: &CancellationToken) -> Result<(TcpListener, Arc<Server>), String> {
+        let (port, ip) = (self.port, address.address.as_str());
+        let listener = TcpListener::bind((ip, port)).await.map_err(|e| format!("Could not use {ip}:{port}: {e}"))?;
+        let name = if address.kind == "tailscale" { tailscale_name(ip).await } else { None };
+        let hosts = name.into_iter().chain([ip.into()]).map(|host| format!("{host}:{port}"));
+        Ok((listener, self.server(hosts.collect(), stop.child_token())))
     }
 
     fn server(&self, hosts: Vec<String>, stop: CancellationToken) -> Arc<Server> {
         let (hub, styles, assets) = (self.hub.clone(), self.styles.clone(), self.assets.clone());
-        Arc::new(Server { hub, styles, assets, hosts, code: Mutex::default(), stop })
+        Arc::new(Server { hub, styles, assets, hosts, code: self.code.clone(), known: self.known.subscribe(), stop })
     }
 
+    /// The link leads to the best address, and names the others for a phone that cannot use it.
     pub fn pair(&self) -> Result<Pairing, String> {
         let serving = self.serving.lock().unwrap();
-        let server = serving.server.as_ref().ok_or("Phone access is not running.")?;
-        Ok(server.new_code())
+        let ((_, best), others) = serving.servers.split_first().ok_or("Phone access is not running.")?;
+        let Pairing { url, expires_at } = best.new_code();
+        let others: Vec<&str> = others.iter().map(|(_, server)| server.hosts[0].as_str()).collect();
+        let others = if others.is_empty() { String::new() } else { format!("&at={}", others.join(",")) };
+        Ok(Pairing { url: url + &others, expires_at })
     }
 
     pub fn revoke(&self, id: &str) -> Result<RemoteStatus, String> {
@@ -317,7 +418,8 @@ struct Server {
     assets: Arc<Assets>,
     /// What the `Host` header may say, best first.
     hosts: Vec<String>,
-    code: Mutex<Option<Code>>,
+    code: Arc<Mutex<Option<Code>>>,
+    known: watch::Receiver<Vec<String>>,
     stop: CancellationToken,
 }
 
@@ -337,7 +439,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/preview/{id}", get(preview))
         .route("/addon/{id}", get(addon))
         .route("/media/{id}", get(media))
-        .route("/health", get(async || Json(json!({ "app": "clankergui" }))))
+        .route("/health", get(health))
         .fallback(get(page))
         .layer(from_fn_with_state(server.clone(), guard))
         .with_state(server)
@@ -353,6 +455,23 @@ async fn guard(State(server): State<Arc<Server>>, request: Request, next: Next) 
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     response
+}
+
+/// Says that this is ClankerGUI. A phone that adds `proof` and something random also gets to see
+/// that this PC knows it, before it hands over its key: anything could answer at an address.
+async fn health(State(server): State<Arc<Server>>, headers: HeaderMap, uri: Uri) -> Response {
+    let challenge = uri.query().and_then(|query| query.strip_prefix("proof=")).filter(|text| text.len() <= 64);
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or_default();
+    let Some(challenge) = challenge else { return Json(json!({ "app": "clankergui" })).into_response() };
+    let devices = server.hub.store.devices().unwrap_or_default();
+    let proofs: Vec<String> = devices.iter().map(|device| proof(&device.token_hash, challenge, host)).collect();
+    Json(json!({ "app": "clankergui", "proofs": proofs })).into_response()
+}
+
+/// Holds for this address only, so nobody can pass it on as their own.
+fn proof(token_hash: &[u8], challenge: &str, host: &str) -> String {
+    let asked = Sha256::digest(format!("{challenge}\n{host}"));
+    URL_SAFE_NO_PAD.encode(Sha256::digest([token_hash, &asked[..]].concat()))
 }
 
 async fn page(State(server): State<Arc<Server>>, uri: Uri) -> Response {
@@ -511,7 +630,9 @@ impl Server {
             Ok(None) => return close(socket, NOT_PAIRED).await,
             Err(_) => return,
         };
-        let mut online = send(&mut socket, Message::text(json!({ "snapshot": snapshot }).to_string())).await;
+        let mut known = self.known.clone();
+        let first = json!({ "snapshot": snapshot, "addresses": *known.borrow_and_update() });
+        let mut online = send(&mut socket, Message::text(first.to_string())).await;
         let mut heard = Instant::now();
         let mut ping = interval(PING_EVERY);
         while online {
@@ -529,6 +650,10 @@ impl Server {
                     }
                 }
                 Some(text) = outbox.recv() => send(&mut socket, Message::text(text)).await,
+                Ok(()) = known.changed() => {
+                    let addresses = json!({ "addresses": *known.borrow_and_update() });
+                    send(&mut socket, Message::text(addresses.to_string())).await
+                }
                 _ = ping.tick() => {
                     heard.elapsed() < SILENCE_LIMIT
                         && send(&mut socket, Message::Ping(Bytes::new())).await
@@ -635,7 +760,6 @@ mod tests {
         store::{Conversation, ConversationMeta, Settings},
     };
     use futures_util::{SinkExt, StreamExt};
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -649,10 +773,18 @@ mod tests {
 
     /// A real server, on this PC only.
     async fn start() -> Arc<Server> {
+        serve_here(&remote()).await
+    }
+
+    fn remote() -> Arc<Remote> {
+        let assets: Assets = Box::new(|path| (path == "/").then(|| (b"<p>app</p>".to_vec(), "text/html".into())));
+        Remote::new(hub(), Styles::new(std::env::temp_dir()), assets)
+    }
+
+    async fn serve_here(remote: &Remote) -> Arc<Server> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = listener.local_addr().unwrap().to_string();
-        let assets: Assets = Box::new(|path| (path == "/").then(|| (b"<p>app</p>".to_vec(), "text/html".into())));
-        let server = Remote::new(hub(), Styles::new(std::env::temp_dir()), assets).server(vec![host], CancellationToken::new());
+        let server = remote.server(vec![host], CancellationToken::new());
         tokio::spawn(serve(listener, server.clone()));
         server
     }
@@ -982,47 +1114,97 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    static HERE: AtomicBool = AtomicBool::new(true);
+
+    /// Stands in for this PC's networks: "home", "other" or "", and Tailscale's own address.
+    static NETWORK: Mutex<(&str, bool)> = Mutex::new(("home", false));
 
     #[tokio::test]
-    async fn serving_follows_the_address_and_the_switch() {
-        let addresses = || match HERE.load(Relaxed) {
-            true => vec![Address { address: "127.0.0.1".into(), kind: "lan" }],
-            false => vec![],
+    async fn serving_follows_the_addresses_and_the_switch() {
+        let addresses = || {
+            let (network, tailscale) = *NETWORK.lock().unwrap();
+            let address = |address: &str, kind, network: Option<&str>| {
+                Address { address: address.into(), kind, network: network.map(String::from) }
+            };
+            // A router can give out another address, and two networks can give out the same one.
+            let lan = [("home", "127.0.0.1"), ("home again", "127.0.0.2"), ("other", "127.0.0.1")];
+            let lan = lan.into_iter().filter(|(name, _)| *name == network);
+            let lan = lan.map(|(name, ip)| address(ip, "lan", name.split(' ').next()));
+            tailscale.then(|| address("127.0.0.3", "tailscale", None)).into_iter().chain(lan).collect()
         };
+        let set = |network, tailscale| *NETWORK.lock().unwrap() = (network, tailscale);
         let hub = hub();
-        let free = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
-        let url = format!("http://{free}");
-        let remote = Remote::on(hub.clone(), Styles::new(std::env::temp_dir()), Box::new(|_| None), addresses, free.port());
+        let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let remote = Remote::on(hub.clone(), Styles::new(std::env::temp_dir()), Box::new(|_| None), addresses, port);
         remote.apply().await.unwrap();
         assert!(!remote.status().unwrap().enabled && remote.pair().is_err());
-        for address in ["0.0.0.0", "192.168.0.1", "localhost"] {
-            assert!(remote.enable(true, Some(address.into())).await.is_err());
-        }
+        let served = async || {
+            let mut open = vec![];
+            for last in 1..=3 {
+                // Being turned away takes Windows seconds, and a port that is taken shows at once.
+                if TcpListener::bind((format!("127.0.0.{last}"), port)).await.is_err() {
+                    open.push(last);
+                }
+            }
+            open
+        };
 
         let status = remote.enable(true, None).await.unwrap();
-        assert_eq!((status.enabled, status.url.as_deref()), (true, Some(url.as_str())));
-        assert!(remote.pair().unwrap().url.starts_with(&format!("{url}/#pair=")));
-        let answers = async || TcpStream::connect(free).await.is_ok();
-        assert!(answers().await);
+        assert!(status.enabled && status.at_home && status.problem.is_none());
+        assert!(remote.pair().unwrap().url.starts_with(&format!("http://127.0.0.1:{port}/#pair=")));
+        assert_eq!(served().await, [1]);
 
-        for here in [false, true] {
-            HERE.store(here, Relaxed);
+        for (network, tailscale, expected) in [
+            ("", false, vec![]),
+            ("home", true, vec![1, 3]),
+            ("home again", false, vec![2]),
+            ("other", false, vec![]),
+            ("other", true, vec![3]),
+            ("home", false, vec![1]),
+        ] {
+            set(network, tailscale);
             sleep(RECHECK_EVERY * 3).await;
-            let status = remote.status().unwrap();
-            assert_eq!((status.enabled, status.url.is_some(), status.problem.is_none()), (true, here, here));
-            assert_eq!(answers().await, here);
+            assert_eq!(served().await, expected, "{network} {tailscale}");
+            assert_eq!(remote.status().unwrap().problem.is_some(), expected.is_empty());
         }
+        set("home", true);
+        sleep(RECHECK_EVERY * 3).await;
+        let url = remote.pair().unwrap().url;
+        assert!(url.starts_with(&format!("http://127.0.0.3:{port}/#pair=")) && url.ends_with(&format!("&at=127.0.0.1:{port}")), "{url}");
 
-        // Another start of the app picks up where this one left off.
-        remote.enable(true, Some("127.0.0.1".into())).await.unwrap();
-        assert!(answers().await);
-        let status = remote.enable(false, None).await.unwrap();
-        assert!(!status.enabled && status.url.is_none() && status.problem.is_none() && !answers().await);
-        hub.store.save_remote(true, Some("127.0.0.1")).unwrap();
+        // Without home, Tailscale is the only way in.
+        assert!(!remote.enable(true, Some(false)).await.unwrap().at_home);
+        assert_eq!(served().await, [3]);
+        assert!(!remote.enable(false, None).await.unwrap().enabled);
+        assert!(served().await.is_empty());
+
+        // From a version that knew addresses and no networks: it goes on, and learns which one it is.
+        hub.store.save_remote(&RemoteChoice { enabled: true, address: Some("127.0.0.1".into()), home: None }).unwrap();
+        set("home", false);
         remote.apply().await.unwrap();
-        assert!(answers().await);
+        assert_eq!(served().await, [1]);
+        sleep(RECHECK_EVERY * 3).await;
+        set("home again", false);
+        sleep(RECHECK_EVERY * 3).await;
+        assert_eq!(served().await, [2]);
         remote.enable(false, None).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn phones_hear_where_this_pc_is_and_that_it_is_this_pc() {
+        let remote = remote();
+        let server = serve_here(&remote).await;
+        let (mut phone, token) = sign_in(&server).await;
+        let host = format!("Host: {}\r\n", server.hosts[0]);
+        let answer = http(&server, "GET /health?proof=abc", &host, "").await;
+        let body: Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        // As the phone works it out.
+        let expected = proof(&Sha256::digest(&token), "abc", &server.hosts[0]);
+        assert_eq!(body, json!({ "app": "clankergui", "proofs": [expected] }));
+        assert_ne!(proof(&Sha256::digest(&token), "abc", "192.168.0.9:7717"), expected);
+        // Written out, so that the phone app can be held to the same.
+        assert_eq!(proof(&Sha256::digest("secret"), "abc", "100.64.0.1:7717"), "tDaU0mvlS3tyxfcT_2DIqDac2qJoY47kNSdsT42u1os");
+        remote.known.send(vec!["http://100.1.2.3:7717".into()]).unwrap();
+        assert_eq!(hear_key(&mut phone, "addresses").await, json!(["http://100.1.2.3:7717"]));
     }
 
     #[tokio::test]

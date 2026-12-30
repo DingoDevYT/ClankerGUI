@@ -120,11 +120,15 @@ class AlertService : Service() {
     }
 
     private fun describe(status: Status) = when {
+        status.online -> when (status.working) {
+            0 -> getString(R.string.link_quiet)
+            else -> resources.getQuantityString(R.plurals.link_working, status.working, status.working)
+        }
         status.blocked == Reach.TAILSCALE_OFF -> getString(R.string.link_tailscale_off)
+        status.blocked == Reach.ONLY_HOME -> getString(R.string.link_only_home)
+        status.blocked == Reach.OUTDATED -> getString(R.string.link_outdated)
         status.blocked != null -> getString(R.string.link_offline)
-        !status.online -> getString(R.string.link_searching)
-        status.working == 0 -> getString(R.string.link_quiet)
-        else -> resources.getQuantityString(R.plurals.link_working, status.working, status.working)
+        else -> getString(R.string.link_searching)
     }
 
     private fun ongoing() = Notification.Builder(this, LINK)

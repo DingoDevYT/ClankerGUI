@@ -43,7 +43,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `overnight_end` | `report: boolean` | nothing; also used in the morning once it is over | yes |
 | `morning_reports` | | `MorningReport[]`, newest first | yes |
 | `remote_status` | | `RemoteStatus` | no |
-| `remote_enable` | `enabled, address: string or null` | `RemoteStatus` | no |
+| `remote_enable` | `enabled, atHome: boolean or null` | `RemoteStatus`; `atHome` allows the network the PC is on to be used without Tailscale | no |
 | `remote_pair` | | `Pairing` | no |
 | `remote_revoke` | `id` | `RemoteStatus` | no |
 | `update_check` | | the newer version in the repo, or null | no |
@@ -60,8 +60,12 @@ A turn can therefore start without us: a message sent from the Claude app, or a 
 
 ## Phone link
 
-- Off until switched on in Settings. Listens on one chosen address, port 7717, never on all of them.
-- Tailscale addresses (100.64.0.0/10) come first: they are encrypted and work away from home. A LAN address is plain HTTP, so it is for a trusted home network.
+- Off until switched on in Settings. Listens on port 7717 at each address phones may use, never on all of them (`0.0.0.0`), and looks every five seconds for addresses that came or went.
+- Tailscale addresses (100.64.0.0/10) are always used when there are any: they are encrypted, work from anywhere and never change. The PC's address on a home network is plain HTTP, so it is used only on the network it was allowed on. That network is known by its router's hardware address, because 192.168.0.x is the same in many places, and the PC can get another address there at any time.
+- A pairing link names the best address and the others: `http://<address>/#pair=<code>&at=<address>,<address>`. After signing in, a phone gets `{"addresses"}` with the snapshot and whenever they change, and keeps them. So a phone that was paired at home learns the Tailscale address by itself.
+- The Android app asks at all addresses at once, with a head start for the one that worked last. If none answers and it is on the PC's home network, it looks through that network once a minute while it is open.
+- `GET /health?proof=<random>` also answers `{"proofs": [...]}`, one for each paired phone: `base64url(sha256(sha256(token) + sha256(random + "
+" + host)))`. The Android app hands over its token only to a PC that has proved this way that it knows it, for the very address that was asked.
 - `GET /` serves the built web app. `POST /pair {code, name}` returns `{token}`. `GET /ws` is the socket: the first message must be `{"token"}` within five seconds, and the reply is `{"snapshot"}` or a close with code 4401.
 - After that the server sends `{"event": ServerEvent}`, without `raw` events, which would be most of the traffic. It also sends `{"ping": true}` every 20 seconds; a client that hears nothing for 45 reconnects.
 - No valid sign-in within five seconds closes with 4408, which means try again. Only 4401 means the token is dead.
