@@ -6,7 +6,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    job::{Job, Limits},
+    job::Limits,
+    keeper::Kept,
     store::Settings,
 };
 
@@ -62,10 +63,10 @@ struct Live {
     /// As it was last set.
     pace: String,
     own_cpu: Option<u32>,
-    job: Weak<Job>,
+    kept: Weak<Kept>,
 }
 
-/// The running job of each chat.
+/// The running process of each chat.
 static LIVE: Mutex<BTreeMap<String, Live>> = Mutex::new(BTreeMap::new());
 
 /// `own_cpu` replaces the pace's share of the processor.
@@ -74,21 +75,21 @@ pub fn limits(settings: &Settings, pace: &str, own_cpu: Option<u32>) -> Limits {
     Limits { cpu: own_cpu.unwrap_or(cpu), memory, total_cpu: settings.total_cpu, idle: pace == "quiet" }
 }
 
-pub fn track(chat: &str, pace: &str, own_cpu: Option<u32>, job: &Arc<Job>) {
+pub fn track(chat: &str, pace: &str, own_cpu: Option<u32>, kept: &Arc<Kept>) {
     let mut live = LIVE.lock().unwrap();
-    live.retain(|_, chat| chat.job.strong_count() > 0);
-    live.insert(chat.into(), Live { pace: pace.into(), own_cpu, job: Arc::downgrade(job) });
+    live.retain(|_, chat| chat.kept.strong_count() > 0);
+    live.insert(chat.into(), Live { pace: pace.into(), own_cpu, kept: Arc::downgrade(kept) });
 }
 
 /// Applies new limits at once, even in the middle of a reply. Call it after saving
 /// settings, and with the chat and its new pace after changing a chat's pace.
 pub fn apply(settings: &Settings, change: Option<(&str, &str)>) {
-    for (chat, Live { pace, own_cpu, job }) in LIVE.lock().unwrap().iter_mut() {
+    for (chat, Live { pace, own_cpu, kept }) in LIVE.lock().unwrap().iter_mut() {
         if let Some((_, new)) = change.filter(|(id, _)| id == chat) {
             *pace = new.into();
         }
-        if let Some(job) = job.upgrade() {
-            let _ = job.limit(limits(settings, pace, *own_cpu));
+        if let Some(kept) = kept.upgrade() {
+            kept.limit(limits(settings, pace, *own_cpu));
         }
     }
 }

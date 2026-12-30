@@ -1,5 +1,10 @@
-use std::{ffi::c_void, io, mem, ptr, sync::LazyLock};
+use std::{
+    ffi::c_void,
+    io, mem, ptr,
+    sync::{LazyLock, OnceLock},
+};
 
+use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::{
@@ -10,7 +15,7 @@ use windows_sys::Win32::{
 };
 
 /// The numbers are percentages of the whole PC.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
     pub cpu: u32,
     pub memory: u32,
@@ -20,8 +25,15 @@ pub struct Limits {
     pub idle: bool,
 }
 
-/// Holds every chat's job, so that one cap covers them all together.
-static ALL: LazyLock<Job> = LazyLock::new(|| Job::new().expect("Windows can create a job"));
+/// Holds every chat's job, so that one cap covers them all together. Each chat has a process of
+/// its own that keeps it, and those find the same job by its name.
+static ALL: LazyLock<Job> = LazyLock::new(|| Job::new(GROUP.get()).expect("Windows can create a job"));
+static GROUP: OnceLock<String> = OnceLock::new();
+
+/// Call before any job is made.
+pub fn share(name: &str) {
+    let _ = GROUP.set(name.into());
+}
 
 /// Bytes of physical memory in this PC.
 pub fn total_memory() -> u64 {
@@ -41,13 +53,14 @@ unsafe impl Send for Job {}
 unsafe impl Sync for Job {}
 
 impl Job {
-    fn new() -> io::Result<Self> {
-        let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    fn new(name: Option<&String>) -> io::Result<Self> {
+        let name = name.map(|name| name.encode_utf16().chain([0]).collect::<Vec<u16>>());
+        let handle = unsafe { CreateJobObjectW(ptr::null(), name.as_ref().map_or(ptr::null(), |name| name.as_ptr())) };
         if handle.is_null() { Err(io::Error::last_os_error()) } else { Ok(Self(handle)) }
     }
 
     pub fn containing(process: HANDLE, limits: Limits) -> io::Result<Self> {
-        let job = Self::new()?;
+        let job = Self::new(None)?;
         job.limit(limits)?;
         ALL.add(process)?;
         job.add(process)?;

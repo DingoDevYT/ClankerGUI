@@ -224,8 +224,12 @@ impl Engine {
             engine.publish();
             return engine;
         };
-        // Chats end with the app, so whichever were at work have to be set going again.
+        // Whichever were at work and ended with the app have to be set going again.
+        let chats = engine.host.chats();
         for (id, state) in &night.state.chats {
+            if chats.get(id).is_some_and(|chat| chat.running) {
+                continue;
+            }
             if let (ChatState::Working | ChatState::Waiting, Some(track)) = (state, night.tracks.get_mut(id)) {
                 track.resume_at.get_or_insert(now);
             }

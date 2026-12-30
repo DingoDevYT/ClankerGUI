@@ -5,6 +5,7 @@ mod conversation;
 mod hub;
 mod images;
 mod job;
+mod keeper;
 mod media;
 mod overnight;
 mod pace;
@@ -294,6 +295,9 @@ fn asset(app: &AppHandle, path: &str) -> Option<(Vec<u8>, String)> {
 }
 
 fn main() {
+    if keeper::run_if_asked() {
+        return;
+    }
     tauri::Builder::default()
         // Two at once would both write to the same chats, so a second start shows the first. This has to come first.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -339,6 +343,9 @@ fn main() {
             fs::create_dir_all(&images)?;
             let store = Store::open(&data.join("clankergui.db"))?;
             let hub = Hub::new(store, ProviderRegistry::new(), workspace, images);
+            keeper::prepare(&data, &app.path().app_local_data_dir()?, &app.config().identifier)?;
+            let version = app.package_info().version.to_string();
+            tauri::async_runtime::block_on(hub.pick_up(&version));
             let styles = Styles::new(data.join("styles"));
             let handle = app.handle().clone();
             let remote = Remote::new(hub.clone(), styles.clone(), Box::new(move |path| asset(&handle, path)));

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
@@ -179,6 +179,7 @@ impl Store {
                  paired_at INTEGER NOT NULL,
                  last_seen_at INTEGER
              );
+             CREATE TABLE IF NOT EXISTS closing (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS origins (
                  key TEXT PRIMARY KEY,
                  chat TEXT NOT NULL UNIQUE,
@@ -378,6 +379,18 @@ impl Store {
     pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
         let json = serde_json::to_string(settings).map_err(text)?;
         self.run("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)", [json])
+    }
+
+    /// What the app noted for its next start.
+    pub fn closing<T: DeserializeOwned + Default>(&self) -> T {
+        let db = self.0.lock().unwrap();
+        let json: Option<String> = db.query_row("SELECT json FROM closing", [], |row| row.get(0)).ok();
+        json.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+    }
+
+    pub fn save_closing(&self, note: &impl Serialize) -> Result<(), String> {
+        let json = serde_json::to_string(note).map_err(text)?;
+        self.run("INSERT OR REPLACE INTO closing (id, json) VALUES (1, ?1)", [json])
     }
 
     /// Whether phone access is on, and the address it was given.

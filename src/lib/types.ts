@@ -69,7 +69,7 @@ export type ProviderEvent =
   | { type: "session"; sessionId: string }
   | { type: "status"; text: string | null }
   | { type: "modeChanged"; mode: string }
-  | { type: "heard"; id: string }
+  | { type: "heard"; id: string; text: string }
   | { type: "textDelta"; text: string; parentId: string | null }
   | { type: "thinkingDelta"; text: string; parentId: string | null }
   | { type: "helperStarted"; id: string; name: string; kind: string | null; at: number }

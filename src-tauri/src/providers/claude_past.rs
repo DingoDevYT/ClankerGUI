@@ -189,6 +189,12 @@ fn transcript(configs: &[PathBuf], cwd: &str, session_id: &str) -> Option<PathBu
     })
 }
 
+/// When Claude last wrote to a chat, in milliseconds since 1970.
+pub fn last_written(cwd: &str, session_id: &str) -> Option<i64> {
+    let file = fs::metadata(transcript(&Finder::new().configs, cwd, session_id)?).ok()?;
+    Some(file.modified().ok()?.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64)
+}
+
 /// Changes whenever the transcript does. None once it is gone.
 pub fn stamp(transcript: &Path) -> Option<String> {
     let file = fs::metadata(transcript).ok()?;

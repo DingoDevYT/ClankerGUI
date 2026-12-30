@@ -27,7 +27,7 @@ use crate::{
     pace,
     providers::{
         Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
-        ProviderRegistry, ProviderStatus, Resume, TurnControl, TurnRequest, TurnSummary,
+        ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
         claude_past::{self, Past},
     },
     setup::{Can, ChatSetup, Leave, usual},
@@ -42,6 +42,10 @@ const MAX_PREVIEWS: usize = 8;
 const MAX_SHARED: usize = 5;
 const RECENT: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_REASON: usize = 4000;
+/// How long before the start of a new version a reply can have been cut off by the update.
+const CUT_LIMIT: i64 = 15 * 60 * 1000;
+const CARRY_ON: &str = "ClankerGUI was updated, which cut you off in the middle of your work. Carry on from where you were. \
+    Commands and servers you had running in the background have ended, so start the ones you still need again.";
 /// Replies that can still gain media: the one being written, and those a message was sent into.
 const LATEST: usize = 3;
 const BYPASS: &str = "bypassPermissions";
@@ -80,6 +84,22 @@ pub struct QueuedMessage {
     #[serde(skip)]
     client: Client,
     /// On its way into the reply being written.
+    sending: bool,
+}
+
+/// What the app leaves for its next start.
+#[derive(Serialize, Deserialize, Default)]
+struct Closing {
+    version: String,
+    queues: HashMap<String, Vec<Left>>,
+}
+
+/// A queued message, with who wrote it.
+#[derive(Serialize, Deserialize)]
+struct Left {
+    id: String,
+    draft: Draft,
+    client: String,
     sending: bool,
 }
 
@@ -138,6 +158,16 @@ pub enum Client {
     Host,
     Desktop,
     Phone(String),
+}
+
+impl From<String> for Client {
+    fn from(id: String) -> Self {
+        match id.as_str() {
+            "host" => Client::Host,
+            "desktop" => Client::Desktop,
+            _ => Client::Phone(id),
+        }
+    }
 }
 
 impl Client {
@@ -337,9 +367,10 @@ impl Hub {
             overnight: OnceLock::new(),
         });
         for provider in hub.registry.all() {
-            let (turns, links) = (Arc::downgrade(&hub), Arc::downgrade(&hub));
+            let (turns, again, links) = (Arc::downgrade(&hub), Arc::downgrade(&hub), Arc::downgrade(&hub));
             provider.on_outside(Outside {
                 turn: Arc::new(move |id, text| turns.upgrade()?.outside_turn(id, text)),
+                resume: Arc::new(move |id, turn| again.upgrade()?.resume_turn(id, turn)),
                 link: Arc::new(move |id, url| {
                     if let Some(hub) = links.upgrade() {
                         hub.state.lock().unwrap().set_remote_link(id, url);
@@ -348,6 +379,55 @@ impl Hub {
             });
         }
         hub
+    }
+
+    /// Goes on with whatever kept running while the app was closed. Call once, before anyone
+    /// connects. After an update, replies that were cut off by it are carried on as well.
+    pub async fn pick_up(self: &Arc<Self>, version: &str) {
+        for provider in self.registry.all() {
+            provider.reattach().await;
+        }
+        let closing: Closing = self.store.closing();
+        {
+            let state = &mut *self.state.lock().unwrap();
+            for (id, left) in closing.queues {
+                let queue = left.into_iter().map(|Left { id, draft, client, sending }| QueuedMessage {
+                    id,
+                    draft,
+                    client: client.into(),
+                    sending,
+                });
+                if state.runs.contains_key(&id) {
+                    state.queues.insert(id, queue.collect());
+                } else {
+                    state.return_queue(&id, queue.collect());
+                }
+            }
+        }
+        if closing.version != version {
+            for id in self.cut_off() {
+                let _ = self.send(id, Draft { text: CARRY_ON.into(), attachments: vec![] }, None, Client::Host);
+            }
+        }
+        let _ = self.store.save_closing(&Closing { version: version.into(), ..Default::default() });
+    }
+
+    /// Chats whose reply stopped in the middle, moments ago.
+    fn cut_off(&self) -> Vec<String> {
+        let chats = self.store.list().unwrap_or_default();
+        let fresh = |meta: &ConversationMeta| {
+            let written = claude_past::last_written(meta.cwd.as_deref()?, meta.session_id.as_deref()?)?;
+            Some(written > now_ms() - CUT_LIMIT)
+        };
+        let unfinished = |id: &str| {
+            let chat = self.store.get(id).ok()?;
+            let last = chat.messages.last()?;
+            Some(last["role"] == "assistant" && last["summary"].is_null() && last["error"].is_null())
+        };
+        let running = |id: &str| self.state.lock().unwrap().runs.contains_key(id);
+        let recent = chats.into_iter().filter(|meta| meta.updated_at > now_ms() - RECENT && !running(&meta.id));
+        let cut = recent.filter(|meta| fresh(meta) == Some(true) && unfinished(&meta.id) == Some(true));
+        cut.map(|meta| meta.id).collect()
     }
 
     // Clients
@@ -663,7 +743,8 @@ impl Hub {
             ..self.request(&chat.meta)
         };
         let (id, provider) = (chat.meta.id.clone(), chat.meta.provider.clone());
-        let (turn, control) = self.begin(state, chat, Some(&draft));
+        let control = self.begin(state, chat, Some(&draft));
+        let turn = control.turn.id.clone();
         let (sender, inbox) = unbounded_channel();
         let events: EventSink = Arc::new(move |event| {
             let _ = sender.send(event);
@@ -685,7 +766,27 @@ impl Hub {
         }
         let chat = self.store.get(id).ok()?;
         let draft = text.map(|text| Draft { text, attachments: vec![] });
-        let (turn, control) = self.begin(state, chat, draft.as_ref());
+        let control = self.begin(state, chat, draft.as_ref());
+        Some(self.follow_outside(id, control))
+    }
+
+    /// Shows a turn that went on while the app was closed. Its events come again from the start,
+    /// so the reply starts out empty, and whatever came after it goes.
+    fn resume_turn(self: &Arc<Self>, id: &str, turn: &Turn) -> Option<(EventSink, TurnControl)> {
+        let state = &mut *self.state.lock().unwrap();
+        if state.runs.contains_key(id) {
+            return None;
+        }
+        let mut chat = self.store.get(id).ok()?;
+        let at = chat.messages.iter().position(|message| message["id"] == turn.id.as_str())?;
+        chat.messages.truncate(at);
+        chat.messages.push(empty_reply(&turn.id, turn.started_at));
+        let control = self.open_run(state, chat, turn.clone(), false);
+        Some(self.follow_outside(id, control))
+    }
+
+    fn follow_outside(self: &Arc<Self>, id: &str, control: TurnControl) -> (EventSink, TurnControl) {
+        let turn = control.turn.id.clone();
         let (sender, inbox) = unbounded_channel();
         let (end, mut ended) = unbounded_channel();
         let events: EventSink = Arc::new(move |event| {
@@ -700,12 +801,12 @@ impl Hub {
             ended.recv().await.unwrap_or_else(cut_off)
         };
         tokio::spawn(self.clone().run(id.into(), turn, inbox, work));
-        Some((events, control))
+        (events, control)
     }
 
     /// Adds the messages of a new turn and tells every client.
-    fn begin(&self, state: &mut State, mut chat: Conversation, draft: Option<&Draft>) -> (String, TurnControl) {
-        let (turn, started_at) = (random::<16>(), now_ms());
+    fn begin(&self, state: &mut State, mut chat: Conversation, draft: Option<&Draft>) -> TurnControl {
+        let turn = Turn { id: random::<16>(), started_at: now_ms() };
         let user = draft.map(|draft| {
             let mut user = user_message(draft);
             let setup = chat.meta.setup.as_ref().filter(|_| chat.messages.is_empty());
@@ -714,23 +815,30 @@ impl Hub {
             }
             user
         });
-        let reply = empty_reply(&turn, started_at);
-        chat.meta.updated_at = started_at;
+        let reply = empty_reply(&turn.id, turn.started_at);
+        chat.meta.updated_at = turn.started_at;
         chat.messages.extend(user.iter().chain([&reply]).cloned());
         let unsaved = self.store.save(&chat).is_err() || self.store.stop_following(&chat.meta.id).is_err();
         let meta = chat.meta.clone();
-        let run = RunState { started_at, status: None, permissions: vec![] };
+        let control = self.open_run(state, chat, turn, unsaved);
+        let run = state.runs[&meta.id].state.clone();
+        state.emit(ServerEvent::TurnStarted { meta, user, reply, run });
+        control
+    }
+
+    fn open_run(&self, state: &mut State, chat: Conversation, turn: Turn, unsaved: bool) -> TurnControl {
+        let run = RunState { started_at: turn.started_at, status: None, permissions: vec![] };
         let cancel = CancellationToken::new();
         let (sender, replies) = unbounded_channel();
         let (note_sender, notes) = unbounded_channel();
         let (change_sender, changes) = unbounded_channel();
-        let control = TurnControl { cancel: cancel.clone(), replies, notes, changes };
+        let control = TurnControl { turn: turn.clone(), cancel: cancel.clone(), replies, notes, changes };
         state.runs.insert(
-            meta.id.clone(),
+            chat.meta.id.clone(),
             Run {
-                turn: turn.clone(),
+                turn: turn.id,
                 chat,
-                state: run.clone(),
+                state: run,
                 cancel,
                 replies: sender,
                 notes: note_sender,
@@ -739,8 +847,7 @@ impl Hub {
                 saved_at: Instant::now(),
             },
         );
-        state.emit(ServerEvent::TurnStarted { meta, user, reply, run });
-        (turn, control)
+        control
     }
 
     async fn run(
@@ -788,8 +895,8 @@ impl Hub {
         events.iter_mut().for_each(|event| self.keep_pictures(event));
         while let Some(at) = events.iter().position(|event| matches!(event, ProviderEvent::Heard { .. })) {
             let after = events.split_off(at + 1);
-            let Some(ProviderEvent::Heard { id: item }) = events.pop() else { break };
-            self.show_heard(state, id, &item, events);
+            let Some(ProviderEvent::Heard { id: item, text }) = events.pop() else { break };
+            self.show_heard(state, id, &item, &text, events);
             events = after;
         }
         self.pass_on(state, id, events);
@@ -801,17 +908,22 @@ impl Hub {
 
     /// Puts a message that was sent in between where the model read it, after `events`, and
     /// starts a new reply below it.
-    fn show_heard(&self, state: &mut State, id: &str, item: &str, mut events: Vec<ProviderEvent>) {
+    fn show_heard(&self, state: &mut State, id: &str, item: &str, text: &str, mut events: Vec<ProviderEvent>) {
         let mut queue = state.queues.get(id).cloned().unwrap_or_default();
-        let Some(at) = queue.iter().position(|message| message.id == item) else {
-            return self.pass_on(state, id, events);
-        };
+        let at = queue.iter().position(|message| message.id == item);
         events.push(ProviderEvent::Done { summary: TurnSummary::default() });
         self.pass_on(state, id, events);
-        let message = queue.remove(at);
-        state.set_queue(id, queue);
+        let draft = match at {
+            Some(at) => {
+                let message = queue.remove(at);
+                state.set_queue(id, queue);
+                message.draft
+            }
+            // It was read before the app closed, and has left the queue since.
+            None => unspoken(text),
+        };
         let Some(run) = state.runs.get_mut(id) else { return };
-        let (user, reply) = (user_message(&message.draft), empty_reply(&random::<16>(), now_ms()));
+        let (user, reply) = (user_message(&draft), empty_reply(&random::<16>(), now_ms()));
         run.chat.messages.extend([user.clone(), reply.clone()]);
         run.unsaved = true;
         let (meta, run) = (run.chat.meta.clone(), run.state.clone());
@@ -901,11 +1013,20 @@ impl Hub {
         state.set_queue(id, queue);
     }
 
-    /// Called as the app closes, so replies cut short keep what had arrived.
+    /// Called as the app closes, so that the next start knows how things stood.
     pub fn save_running(&self) {
-        for run in self.state.lock().unwrap().runs.values() {
+        let state = self.state.lock().unwrap();
+        for run in state.runs.values() {
             let _ = self.store.save(&run.chat);
         }
+        let left = |message: &QueuedMessage| Left {
+            id: message.id.clone(),
+            draft: message.draft.clone(),
+            client: message.client.id().into(),
+            sending: message.sending,
+        };
+        let queues = state.queues.iter().map(|(id, queue)| (id.clone(), queue.iter().map(left).collect())).collect();
+        let _ = self.store.save_closing(&Closing { queues, ..self.store.closing() });
     }
 
     // Settings and providers
@@ -1124,6 +1245,16 @@ fn spoken(Draft { text, attachments }: &Draft) -> (String, Vec<PathBuf>) {
         (text, list) => format!("{text}\n\nAttached:\n{list}"),
     };
     (prompt, attachments.iter().filter(|path| is_image(path)).map(PathBuf::from).collect())
+}
+
+/// The message that was `spoken` as this text.
+fn unspoken(text: &str) -> Draft {
+    let (text, list) = match text.strip_prefix("Attached:\n") {
+        Some(list) => ("", list),
+        None => text.rsplit_once("\n\nAttached:\n").unwrap_or((text, "")),
+    };
+    let attachments = list.lines().filter_map(|line| line.strip_prefix("- ")).map(String::from).collect();
+    Draft { text: text.into(), attachments }
 }
 
 /// Commands that never ask can do anything, just like the bypass mode phones may not pick.
@@ -1564,5 +1695,59 @@ pub mod tests {
         until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { reply, .. } if message_text(reply) == "/two")).await;
         let texts: Vec<String> = hub.store.get("c").unwrap().messages.iter().map(message_text).collect();
         assert_eq!(texts, ["wait", "wait", "one", "one", "enough", "enough", "/two", "/two"]);
+    }
+    #[test]
+    fn a_message_is_known_again_by_what_was_said() {
+        for (text, attachments) in [("Fix it", vec![]), ("", vec!["C:\\a.png"]), ("Look\n\nplease", vec!["C:\\my work\\a.png", "C:\\b"])] {
+            let draft = draft(text, &attachments);
+            let again = unspoken(&spoken(&draft).0);
+            assert_eq!((again.text, again.attachments), (draft.text, draft.attachments));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_goes_on_after_the_app_was_closed() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "wait", Client::Desktop);
+        say(&hub, "next", Client::Desktop);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEvents { .. })).await;
+        hub.save_running();
+        let turn = {
+            let state = hub.state.lock().unwrap();
+            Turn { id: state.runs["c"].turn.clone(), started_at: state.runs["c"].state.started_at }
+        };
+
+        // The app comes back with only what it saved.
+        let mut saved = hub.store.get("c").unwrap();
+        saved.messages.push(json!({ "id": "later", "role": "user", "parts": [] }));
+        let settings = hub.store.closing::<Closing>();
+        let hub = self::hub();
+        hub.store.save(&saved).unwrap();
+        hub.store.save_closing(&settings).unwrap();
+        let mut events = hub.listen();
+        assert!(hub.resume_turn("c", &Turn { id: "other".into(), started_at: 0 }).is_none());
+        let (sink, control) = hub.resume_turn("c", &turn).unwrap();
+        assert_eq!(control.turn, turn);
+        assert!(hub.resume_turn("c", &turn).is_none(), "only once");
+        hub.pick_up("1").await;
+        assert_eq!(hub.state.lock().unwrap().queues["c"].len(), 1);
+
+        // All of it comes again, with a message that was sent in between and has left the queue.
+        let text = |text: &str| ProviderEvent::TextDelta { text: text.into(), parent_id: None };
+        sink(text("From the start"));
+        sink(ProviderEvent::Heard { id: "gone".into(), text: "And this\n\nAttached:\n- C:\\a.png".into() });
+        sink(text("Both"));
+        sink(ProviderEvent::Done { summary: TurnSummary::default() });
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { reply, .. } if message_text(reply) == "next")).await;
+        let messages = hub.store.get("c").unwrap().messages;
+        let texts: Vec<String> = messages.iter().map(message_text).collect();
+        assert_eq!(texts, ["wait", "From the start", "And this", "Both", "next", "next"]);
+        assert_eq!((&messages[1]["id"], &messages[2]["attachments"]), (&json!(turn.id), &json!(["C:\\a.png"])));
+        // Without a turn to go on with, what was queued goes back to whoever wrote it.
+        let hub = self::hub();
+        hub.store.save_closing(&settings).unwrap();
+        hub.pick_up("1").await;
+        assert_eq!(hub.state.lock().unwrap().unclaimed.len(), 1);
     }
 }

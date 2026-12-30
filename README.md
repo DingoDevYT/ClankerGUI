@@ -24,6 +24,7 @@ This is an early version. The phone app has not been tried on many phones yet.
 
 - Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
 - Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along. So does Claude in Chrome, if you have it on by default in Claude Code.
+- Chats keep working while ClankerGUI updates, or when you close it. Open it again and you are back in the middle of them.
 - Send now: Claude reads a queued message right after the step it is on, without stopping.
 - Pictures, video and sound that Claude makes show up right in the chat. Paste or drop anything in: pictures, files, folders, long text.
 - Model and effort are chosen for each chat.
@@ -76,6 +77,7 @@ In a fork, make your own key with `npx tauri signer generate -w src-tauri/update
 | `src-tauri/src/providers/claude_past.rs` | Finds the chats you already have with Claude Code, and reads their transcripts |
 | `src-tauri/src/providers/claude_extensions.rs` | Gives chats the tool servers you added to the Claude app |
 | `src-tauri/src/remote.rs` | The server for phones: pairing, sign-in, what a phone may do |
+| `src-tauri/src/keeper.rs` | The small process that keeps a chat's Claude running without the app, and how the app finds it again |
 | `src-tauri/src/pace.rs`, `job.rs` | Pace: what Claude is told, and the processor and memory limits Windows enforces |
 | `src-tauri/prompts/` | The words Claude gets on top of its own instructions, for every chat and for each pace |
 | `src-tauri/src/media.rs` | Finds the pictures, video and sound in a chat, and serves them to the page |

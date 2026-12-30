@@ -81,7 +81,7 @@ impl Provider for FakeProvider {
                     _ = control.cancel.cancelled() => return stopped,
                     Some(picked) = control.changes.recv() => events(ProviderEvent::ModeChanged { mode: picked.mode }),
                     Some(Note { id: Some(id), text, .. }) = control.notes.recv() => {
-                        events(ProviderEvent::Heard { id });
+                        events(ProviderEvent::Heard { id, text: text.clone() });
                         events(ProviderEvent::TextDelta { text: text.clone(), parent_id: None });
                         if text.contains("enough") {
                             return Ok(TurnSummary::default());

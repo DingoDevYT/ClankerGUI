@@ -25,12 +25,17 @@ pub type EventSink = Arc<dyn Fn(ProviderEvent) + Send + Sync>;
 /// `Done` or `Failed` into the sink, once it is ready for the chat's next turn.
 pub type OutsideTurns = Arc<dyn Fn(&str, Option<String>) -> Option<(EventSink, TurnControl)> + Send + Sync>;
 
+/// Picks up a turn that was under way when the app closed: its reply is built again from the
+/// start. None if the chat no longer has it.
+pub type ResumeTurns = Arc<dyn Fn(&str, &Turn) -> Option<(EventSink, TurnControl)> + Send + Sync>;
+
 /// Reports where the provider's own apps can reach a chat, or None once they no longer can.
 pub type RemoteLinks = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
 
 /// How a provider tells the host about what it did not ask for.
 pub struct Outside {
     pub turn: OutsideTurns,
+    pub resume: ResumeTurns,
     pub link: RemoteLinks,
 }
 
@@ -157,7 +162,16 @@ pub struct Picked {
     pub mode: String,
 }
 
+/// What tells a turn from others, also after the app has been closed.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub id: String,
+    /// Milliseconds since 1970.
+    pub started_at: i64,
+}
+
 pub struct TurnControl {
+    pub turn: Turn,
     pub cancel: CancellationToken,
     pub replies: UnboundedReceiver<PermissionReply>,
     /// For the model to read after the step it is on.
@@ -208,6 +222,8 @@ pub enum ProviderEvent {
     /// The model has read this note. What follows answers it too.
     Heard {
         id: String,
+        /// What it said, for a host that has been closed since.
+        text: String,
     },
     /// `parent_id` is the tool call that started the helper writing this, or None for
     /// the main reply. The same goes for `ToolCall`.
@@ -294,6 +310,8 @@ pub trait Provider: Send + Sync {
     async fn release(&self, _conversation_id: &str) {}
     /// Called once at startup.
     fn on_outside(&self, _host: Outside) {}
+    /// Called after that, to find whatever kept running while the app was closed.
+    async fn reattach(&self) {}
     /// Lets the provider's own apps control a chat, and returns the address if there is one.
     /// The request has no prompt; it is there so a process can be started if none is running.
     /// `enabled` is the owner's choice for this chat, or None to go by the setting.

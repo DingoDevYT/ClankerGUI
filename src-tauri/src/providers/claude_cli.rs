@@ -13,25 +13,22 @@ use std::{
 };
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, Command},
-    sync::{
-        Mutex,
-        mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-        oneshot,
-    },
+    process::Command,
+    sync::{Mutex, mpsc::UnboundedReceiver, oneshot},
     time::{Instant, sleep, sleep_until, timeout},
 };
 
 use super::{
     claude_extensions::{self, CHROME}, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
-    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, TurnControl, TurnRequest, TurnSummary,
+    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
 };
 use crate::{
     images,
-    job::{Job, Limits},
+    job::Limits,
+    keeper::{self, Kept, Line, Source},
     pace, setup,
     store::Settings,
     util::now_ms,
@@ -62,7 +59,7 @@ const NEWER: [(&str, &str, &str); 2] = [
 ];
 pub const NOT_FOUND: &str = "The claude command was not found. Install Claude Code, or set its location in Settings.";
 
-#[derive(Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Launch {
     exe: PathBuf,
     cwd: PathBuf,
@@ -78,16 +75,27 @@ struct Launch {
     rules: Vec<String>,
 }
 
-type Line = (&'static str, String);
+/// What the app has to know to go on with a chat it finds still running.
+#[derive(Serialize, Deserialize)]
+struct About {
+    chat: String,
+    launch: Launch,
+    told: Option<String>,
+    shared: bool,
+    link: Option<String>,
+    background: usize,
+    /// The reply being written, if there is one, and whether everything since belongs to it.
+    turn: Option<Turn>,
+    begun: bool,
+}
 
+/// Dropping it ends Claude. When the app itself closes nothing is dropped, and Claude runs on.
 struct Session {
     launch: Launch,
-    child: Child,
-    stdin: ChildStdin,
+    kept: Arc<Kept>,
     output: UnboundedReceiver<Line>,
     /// The instructions Claude last heard; None when that is not known.
     told: Option<String>,
-    job: Arc<Job>,
     id: String,
     links: RemoteLinks,
     /// Remote Control was asked for, whether or not it has answered yet.
@@ -98,6 +106,12 @@ struct Session {
     background: usize,
     /// The mode to go back to if Claude refuses the one it was just given.
     mode_before: String,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.kept.end();
+    }
 }
 
 /// A chat's place in the Claude app. The host hears of it when it appears and when it goes,
@@ -193,50 +207,16 @@ pub fn command(exe: &Path) -> Command {
     command
 }
 
-fn forward_lines(
-    source: impl AsyncRead + Unpin + Send + 'static,
-    stream: &'static str,
-    lines: UnboundedSender<Line>,
-) {
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(source);
-        let mut bytes = Vec::new();
-        while reader.read_until(b'\n', &mut bytes).await.is_ok_and(|n| n > 0) {
-            let line = String::from_utf8_lossy(&bytes).trim_end().to_string();
-            bytes.clear();
-            if !line.is_empty() && lines.send((stream, line)).is_err() {
-                break;
-            }
-        }
-    });
-}
-
-fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
-    let mut command = command(&launch.exe);
-    command.current_dir(&launch.cwd).args([
-        "--print",
-        "--verbose",
-        "--input-format",
-        "stream-json",
-        "--output-format",
-        "stream-json",
-    ]);
-    command.args(extra);
-    let failed = |e: std::io::Error| format!("Could not start {}: {e}", launch.exe.display());
-    let mut child = command.spawn().map_err(failed)?;
-    let job = Job::containing(child.raw_handle().unwrap_or_default() as _, launch.limits).map_err(failed)?;
-    let (lines, output) = unbounded_channel();
-    forward_lines(child.stdout.take().expect("stdout is piped"), "stdout", lines.clone());
-    forward_lines(child.stderr.take().expect("stderr is piped"), "stderr", lines);
-    let stdin = child.stdin.take().expect("stdin is piped");
+async fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
+    let usual = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"];
+    let args = usual.iter().chain(extra).map(|arg| arg.to_string()).collect();
+    let (kept, output, _) = keeper::start(&launch.exe, &launch.cwd, args, launch.limits).await?;
     Ok(Session {
         mode_before: launch.mode.clone(),
         launch,
-        child,
-        stdin,
+        kept,
         output,
         told: None,
-        job: Arc::new(job),
         id: String::new(),
         links: Arc::new(|_, _| {}),
         shared: false,
@@ -271,7 +251,7 @@ fn more_tools(servers: &Map<String, Value>, chosen: Option<&Vec<String>>) -> Vec
     options
 }
 
-fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
+async fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
     let (model, mode, rules) = (launch.model.clone(), launch.mode.clone(), launch.rules.clone());
     let effort = launch.effort.clone();
     let instructions = argument_file(&launch.instructions, "md")
@@ -302,22 +282,44 @@ fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) ->
         Some(Resume::Copy(transcript)) => args.extend(["--resume", transcript, "--fork-session"]),
         None => {}
     }
-    let mut session = start(launch, &args)?;
+    let mut session = start(launch, &args).await?;
     // A resumed chat keeps the system prompt of its first message, whatever is passed here.
     session.told = resume.is_none().then(|| session.launch.instructions.clone());
-    pace::track(conversation_id, &session.launch.pace, session.launch.own_cpu, &session.job);
+    pace::track(conversation_id, &session.launch.pace, session.launch.own_cpu, &session.kept);
     session.id = conversation_id.into();
     Ok(session)
 }
 
 impl Session {
     async fn send(&mut self, message: Value) -> Result<(), String> {
-        let line = format!("{message}\n");
-        let write = async {
-            self.stdin.write_all(line.as_bytes()).await?;
-            self.stdin.flush().await
+        self.kept.say(message.to_string())
+    }
+
+    /// Leaves word of where this chat stands, for when the app finds it again. `clear` forgets
+    /// what was said so far, because the app has taken it all in.
+    fn note_down(&self, turn: Option<&Turn>, begun: bool, clear: bool) {
+        let about = About {
+            chat: self.id.clone(),
+            launch: self.launch.clone(),
+            told: self.told.clone(),
+            shared: self.shared,
+            link: self.link.as_ref().and_then(|link| link.as_ref().ok()).map(|link| link.url.clone()),
+            background: self.background,
+            turn: turn.cloned(),
+            begun,
         };
-        write.await.map_err(|e| format!("Lost the connection to claude: {e}"))
+        self.kept.about(json!(about), clear);
+    }
+
+    /// Takes in what the app itself said, which matters when a turn is followed again from its start.
+    fn echo(&mut self, request: &Value) {
+        let text = |value: &Value| value.as_str().unwrap_or("default").to_string();
+        match request["subtype"].as_str().unwrap_or_default() {
+            "set_permission_mode" => self.launch.mode = mode_id(&text(&request["mode"])),
+            "set_model" => self.launch.model = text(&request["model"]),
+            "apply_flag_settings" => self.launch.effort = text(&request["settings"]["effortLevel"]),
+            _ => {}
+        }
     }
 
     async fn control(&mut self, id: &str, request: Value) -> Result<(), String> {
@@ -360,8 +362,8 @@ impl Session {
         Ok(())
     }
 
-    fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    fn is_alive(&self) -> bool {
+        self.kept.is_open()
     }
 
     /// Puts the chat in the Claude app under this title, or takes it out again.
@@ -387,8 +389,7 @@ impl Session {
             // Summarizing or clearing a chat can drop what it was told since it started.
             (_, "compact_boundary") | ("conversation_reset", _) => self.told = None,
             ("system", "background_tasks_changed") => {
-                let tasks = message["tasks"].as_array().into_iter().flatten();
-                self.background = tasks.filter(|task| task["ambient"] != true).count();
+                self.background = count_background(message);
             }
             ("system", "bridge_state") => {
                 let up = ["ready", "connecting", "connected", "reconnecting"];
@@ -426,9 +427,14 @@ impl Session {
     }
 }
 
-/// Anything that is not JSON, such as stderr, becomes null and matches nothing.
-fn parse((stream, line): &Line) -> Value {
-    if *stream == "stdout" { serde_json::from_str(line).unwrap_or_default() } else { Value::Null }
+/// What Claude said. Anything else, such as stderr, becomes null and matches nothing.
+fn parse(line: &Line) -> Value {
+    if line.from == Source::Out { serde_json::from_str(&line.text).unwrap_or_default() } else { Value::Null }
+}
+
+/// Commands and sub-agents that go on in the background, from the message that lists them.
+pub fn count_background(message: &Value) -> usize {
+    message["tasks"].as_array().into_iter().flatten().filter(|task| task["ambient"] != true).count()
 }
 
 /// What a person or another chat said to start a turn. None for the CLI's own notices.
@@ -502,6 +508,10 @@ pub struct Translator {
     after_text: bool,
     /// Reads show a file that is there already, so what they hand back is not kept.
     reads: HashSet<String>,
+    /// When the message being translated came.
+    now: i64,
+    /// The app came in halfway through a message. Its fragments are of no use, and it also comes whole.
+    midway: bool,
     pending: HashMap<String, PendingPermission>,
 }
 
@@ -635,7 +645,7 @@ impl Translator {
                     id: id.into(),
                     name: message["description"].as_str().unwrap_or("Helper").into(),
                     kind: message["subagent_type"].as_str().map(String::from),
-                    at: now_ms(),
+                    at: self.now,
                 }]
             }
             "task_notification" => {
@@ -645,7 +655,7 @@ impl Translator {
                         id: id.into(),
                         outcome: message["status"].as_str().unwrap_or("completed").into(),
                         report: clip(message["summary"].as_str().unwrap_or_default().into()),
-                        at: now_ms(),
+                        at: self.now,
                     }],
                     _ => vec![],
                 }
@@ -661,6 +671,10 @@ impl Translator {
     }
 
     fn stream_event(&mut self, event: &Value) -> Vec<ProviderEvent> {
+        self.midway &= event["type"] != "message_start";
+        if self.midway {
+            return vec![];
+        }
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => {
                 if let Some(id) = event["message"]["id"].as_str() {
@@ -851,14 +865,14 @@ impl Sessions {
         }
         let Launch { model, effort, mode, .. } = launch.clone();
         session.follow(&Picked { model, effort, mode }).await.ok()?;
-        session.job.limit(launch.limits).ok()?;
-        pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.job);
+        session.kept.limit(launch.limits);
+        pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.kept);
         session.launch = launch.clone();
         Some(session)
     }
 
     async fn start(&self, launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
-        let mut session = start_chat(launch, conversation_id, resume)?;
+        let mut session = start_chat(launch, conversation_id, resume).await?;
         if let Some(outside) = self.outside.get() {
             session.links = outside.link.clone();
         }
@@ -866,6 +880,7 @@ impl Sessions {
     }
 
     async fn keep(self: &Arc<Self>, session: Session) {
+        session.note_down(None, false, true);
         let number = self.counter.fetch_add(1, Ordering::Relaxed);
         let (hand_over, wanted) = oneshot::channel();
         let entry = Idle { number, since: Instant::now(), needed: session.is_needed(), hand_over };
@@ -925,7 +940,8 @@ impl Sessions {
                 held.iter().for_each(|line| session.notice(&parse(line)));
                 continue;
             };
-            let ended = drive(&mut session, held, false, &events, &mut control).await;
+            session.note_down(Some(&control.turn), false, false);
+            let ended = drive(&mut session, held, false, false, &events, &mut control).await;
             let reusable = matches!(ended, Ok(Ended { reusable: true, .. }));
             // The host may start the next turn as soon as it hears that this one is over.
             self.update(&id, number, reusable.then_some(session.is_needed())).await;
@@ -938,9 +954,32 @@ impl Sessions {
                 drop(session);
                 return events(last);
             }
+            session.note_down(None, false, true);
             events(last);
         }
         self.update(&id, number, None).await;
+    }
+
+    /// Follows a turn that went on without the app, from its start.
+    async fn follow_again(self: Arc<Self>, mut session: Session, begun: bool, events: EventSink, mut control: TurnControl) {
+        let id = session.id.clone();
+        let ended = drive(&mut session, VecDeque::new(), begun, true, &events, &mut control).await;
+        self.busy.lock().unwrap().remove(&id);
+        let last = match ended {
+            Ok(Ended { summary, reusable }) => {
+                if reusable {
+                    self.keep(session).await;
+                } else {
+                    drop(session);
+                }
+                ProviderEvent::Done { summary }
+            }
+            Err(message) => {
+                drop(session);
+                ProviderEvent::Failed { message }
+            }
+        };
+        events(last);
     }
 
     /// Whether a chat belongs in the Claude app: its own choice first, then the setting.
@@ -972,6 +1011,8 @@ impl Sessions {
         let note = instructions.as_deref().filter(|_| session.told != instructions).map(pace::note);
         let setup = request.setup.as_ref().filter(|_| resume.is_none());
         let brief = setup.and_then(|setup| setup.brief(&request.prompt));
+        session.told = instructions;
+        session.note_down(Some(&control.turn), fresh, true);
         session
             .send(json!({
                 "type": "user",
@@ -979,8 +1020,7 @@ impl Sessions {
                 "parent_tool_use_id": null
             }))
             .await?;
-        session.told = instructions;
-        let Ended { summary, reusable } = drive(&mut session, VecDeque::new(), fresh, events, control).await?;
+        let Ended { summary, reusable } = drive(&mut session, VecDeque::new(), fresh, false, events, control).await?;
         if reusable {
             self.keep(session).await;
         }
@@ -990,17 +1030,19 @@ impl Sessions {
 
 /// Follows one turn to its end. `held` is output that was read before it could be shown. A
 /// reused process can still deliver the end of an earlier turn, so unless `begun`, only a
-/// result that follows this turn's "init" counts.
+/// result that follows this turn's "init" counts. `again` is for a turn that was under way before
+/// the app started: all of it comes once more, except for the fragments of messages.
 async fn drive(
     session: &mut Session,
     mut held: VecDeque<Line>,
     mut begun: bool,
+    again: bool,
     events: &EventSink,
     control: &mut TurnControl,
 ) -> Result<Ended, String> {
-    let mut translator = Translator::default();
+    let mut translator = Translator { midway: again, ..Default::default() };
     let mut stderr = String::new();
-    let started = Instant::now();
+    let started_at = control.turn.started_at;
     let mut output_tokens = 0;
     let mut give_up_at: Option<Instant> = None;
     // Messages sent in between that Claude has not read yet, and how long to wait for that.
@@ -1008,7 +1050,7 @@ async fn drive(
     let mut settle_at: Option<Instant> = None;
     let summary = |stopped, output_tokens| TurnSummary {
         stopped,
-        duration_ms: Some(started.elapsed().as_millis() as u64),
+        duration_ms: Some((now_ms() - started_at).max(0) as u64),
         output_tokens: Some(output_tokens),
     };
     loop {
@@ -1019,7 +1061,6 @@ async fn drive(
                 Some(reply) = control.replies.recv() => {
                     if let Some(response) = translator.permission_response(&reply) {
                         session.send(response).await?;
-                        events(ProviderEvent::PermissionClosed { id: reply.request_id });
                     }
                     continue;
                 }
@@ -1041,7 +1082,6 @@ async fn drive(
                         let reply = PermissionReply { request_id, decision: Decision::Allow, message: None };
                         if let Some(response) = translator.permission_response(&reply) {
                             session.send(response).await?;
-                            events(ProviderEvent::PermissionClosed { id: reply.request_id });
                         }
                     }
                     continue;
@@ -1071,12 +1111,31 @@ async fn drive(
                 text => text.to_string(),
             });
         };
-        events(ProviderEvent::Raw { stream: line.0, line: line.1.clone() });
-        if line.0 == "stderr" {
-            stderr.push_str(&line.1);
+        if line.from == Source::In {
+            let said: Value = serde_json::from_str(&line.text).unwrap_or_default();
+            match said["type"].as_str().unwrap_or_default() {
+                "control_response" => {
+                    let id = said["response"]["request_id"].as_str().unwrap_or_default();
+                    translator.pending.remove(id);
+                    events(ProviderEvent::PermissionClosed { id: id.into() });
+                }
+                "control_request" if said["request"]["subtype"] == "interrupt" => {
+                    give_up_at.get_or_insert_with(|| Instant::now() + STOP_GRACE);
+                }
+                "control_request" => session.echo(&said["request"]),
+                "user" if again => unheard.extend(said["uuid"].as_str().map(String::from)),
+                _ => {}
+            }
+            continue;
+        }
+        let stream = if line.from == Source::Out { "stdout" } else { "stderr" };
+        events(ProviderEvent::Raw { stream, line: line.text.clone() });
+        if line.from == Source::Err {
+            stderr.push_str(&line.text);
             stderr.push('\n');
             continue;
         }
+        translator.now = line.at;
         let message = parse(&line);
         session.notice(&message);
         if message["subtype"] == "init" {
@@ -1084,7 +1143,9 @@ async fn drive(
             settle_at = None;
         }
         if message["type"] == "user" && let Some(id) = message["uuid"].as_str().filter(|id| unheard.remove(*id)) {
-            events(ProviderEvent::Heard { id: id.into() });
+            let said = message["message"]["content"].as_array().into_iter().flatten();
+            let text = said.filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            events(ProviderEvent::Heard { id: id.into(), text });
         }
         let answer = &message["response"];
         if answer["request_id"] == "mode" && answer["subtype"] == "error" {
@@ -1250,7 +1311,7 @@ impl Provider for ClaudeCliProvider {
         let more = more_tools(&from_app, None);
         let mut quick = vec!["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
         quick.extend(more.iter().map(String::as_str));
-        let mut session = start(launch, &quick)?;
+        let mut session = start(launch, &quick).await?;
         let answer = session.ask("catalog", json!({ "subtype": "initialize" })).await;
         let answer = answer.ok_or("Claude did not list its models and commands.")?;
         sleep(CONNECTORS_DELAY).await;
@@ -1329,6 +1390,34 @@ impl Provider for ClaudeCliProvider {
         let _ = self.0.outside.set(host);
     }
 
+    async fn reattach(&self) {
+        let sessions = &self.0;
+        let Some(outside) = sessions.outside.get() else { return };
+        for (kept, output, about) in keeper::running().await {
+            let Ok(About { chat, launch, told, shared, link, background, turn, begun }) = serde_json::from_value(about) else {
+                kept.end();
+                continue;
+            };
+            pace::track(&chat, &launch.pace, launch.own_cpu, &kept);
+            let links = outside.link.clone();
+            let link = link.map(|url| {
+                links(&chat, Some(url.clone()));
+                Ok(Link { id: chat.clone(), url, report: links.clone() })
+            });
+            let mode_before = launch.mode.clone();
+            let session =
+                Session { launch, kept, output, told, id: chat.clone(), links, shared, link, background, mode_before };
+            let Some(turn) = turn else {
+                sessions.keep(session).await;
+                continue;
+            };
+            // Without its chat it ends here.
+            let Some((events, control)) = (outside.resume)(&chat, &turn) else { continue };
+            sessions.busy.lock().unwrap().insert(chat);
+            tokio::spawn(sessions.clone().follow_again(session, begun, events, control));
+        }
+    }
+
     async fn set_remote_control(
         &self,
         settings: &Settings,
@@ -1386,6 +1475,20 @@ mod tests {
         assert_eq!(said(Value::Null, json!([{ "type": "text", "text": "from the app" }])).as_deref(), Some("from the app"));
         assert_eq!(said(json!({ "kind": "peer", "body": "hello" }), json!("<wrapped>hello")).as_deref(), Some("hello"));
         assert_eq!(said(json!({ "kind": "task-notification" }), json!("build finished")), None);
+    }
+
+    #[test]
+    fn half_a_message_is_left_until_it_comes_whole() {
+        let start = |id: &str| json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": id } } });
+        let full = json!({ "type": "assistant", "message": { "id": "m1", "content": [{ "type": "text", "text": "Hello there" }] } });
+        let mut translator = Translator { midway: true, ..Default::default() };
+        let messages = [delta("text_delta", "text", "there"), full, start("m2"), delta("text_delta", "text", "Next")];
+        let events = messages.iter().flat_map(|message| translator.translate(message));
+        let text = events.filter_map(|event| match event {
+            ProviderEvent::TextDelta { text, .. } => Some(text),
+            _ => None,
+        });
+        assert_eq!(text.collect::<Vec<_>>(), ["Hello there", "Next"]);
     }
 
     fn run(messages: &[Value]) -> Vec<ProviderEvent> {

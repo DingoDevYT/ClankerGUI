@@ -26,6 +26,14 @@ Var OneClick
   ${EndIf}
 !macroend
 
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $UpdateMode <> 1
+    ; Chats go on without the app, but not once it is removed.
+    nsExec::Exec 'taskkill /F /IM clankergui-keeper.exe'
+    Pop $0
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ${If} $OneClick = 1
     Call RunMainBinary
