@@ -4,8 +4,17 @@ export interface Choice {
   description: string;
 }
 
+export interface Model extends Choice {
+  /** The full name behind a short one such as "opus". */
+  full: string;
+  /** How hard it can be told to think, least first. */
+  efforts: string[];
+  /** A newer one took its place. */
+  older: boolean;
+}
+
 export interface Catalog {
-  models: Choice[];
+  models: Model[];
   commands: Choice[];
   /** Connected tool servers, such as Blender or Roblox Studio. */
   tools: Choice[];
@@ -121,6 +130,8 @@ export interface ConversationMeta {
   title: string;
   provider: string;
   model: string;
+  /** "default", or one of the model's `efforts`. */
+  effort: string;
   mode: string;
   pace: PaceId;
   /** Null when the setup screen was skipped. */
@@ -172,6 +183,8 @@ export interface Loadout {
   name: string;
   cwd: string | null;
   pace: PaceId;
+  model: string;
+  effort: string;
   setup: ChatSetup;
 }
 
@@ -185,6 +198,7 @@ export interface Settings {
   defaultCwd: string | null;
   provider: string;
   model: string;
+  effort: string;
   mode: string;
   pace: PaceId;
   /** Make every chat controllable from the Claude app, through Claude's own Remote Control. */
@@ -221,7 +235,7 @@ export interface RunState {
   permissions: PermissionRequest[];
 }
 
-export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "mode" | "pace" | "setup" | "cwd">;
+export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort" | "mode" | "pace" | "setup" | "cwd">;
 
 /** Everything a client needs to draw its first screen. */
 export interface Snapshot {

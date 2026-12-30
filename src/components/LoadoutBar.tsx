@@ -1,7 +1,7 @@
 import { Copy, Pencil, Trash2 } from "lucide-react";
 import { type MouseEvent, useRef, useState } from "react";
 import { type Choices, chatChoices, isLoadout } from "../lib/setup";
-import { fileName } from "../lib/conversation";
+import { folderName } from "../lib/conversation";
 import { changeSettings, useApp } from "../lib/store";
 import type { Loadout } from "../lib/types";
 import { SetupPicker } from "./SetupPicker";
@@ -75,7 +75,7 @@ export function LoadoutBar({ choices, onTake }: { choices: Choices; onTake: (fro
   if (!loadouts.length && !chats.length) return null;
   const find = (query: string) => {
     const words = query.toLowerCase().split(/\s+/);
-    const rows = chats.map(({ id, title, cwd }) => ({ id, name: title, detail: cwd ? fileName(cwd) : "No folder" }));
+    const rows = chats.map(({ id, title, cwd }) => ({ id, name: title, detail: folderName(cwd) }));
     return rows.filter((r) => words.every((w) => `${r.name} ${r.detail}`.toLowerCase().includes(w)));
   };
   return (

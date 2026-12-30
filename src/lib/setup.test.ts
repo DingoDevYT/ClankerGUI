@@ -9,7 +9,7 @@ const catalog: Catalog = {
   commands: ["clear", "short", "sot-video", "impeccable:impeccable", "x:humanizer", "dataviz"].map((id) => choice(id, id === "dataviz" ? "Draws charts" : "")),
   tools: ["Unity", "Blender", "Vercel"].map((id) => choice(id)),
 };
-const blank: Choices = { cwd: "C:\\game", pace: "balanced", setup: BLANK };
+const blank: Choices = { cwd: "C:\\game", pace: "balanced", model: "default", effort: "default", setup: BLANK };
 const set = (patch: Partial<ChatSetup>, base = blank): Choices => ({ ...base, setup: { ...base.setup, ...patch } });
 
 test("each job brings its own starting choices", () => {
@@ -35,14 +35,14 @@ test("changing the job keeps what you chose yourself", () => {
 });
 
 const chat = (patch: Partial<ConversationMeta>): ConversationMeta => ({
-  id: "a", title: "A", provider: "p", model: "m", mode: "manual", pace: "quiet", setup: null, cwd: "C:\\site", sessionId: null, updatedAt: 1, ...patch,
+  id: "a", title: "A", provider: "p", model: "m", effort: "high", mode: "manual", pace: "quiet", setup: null, cwd: "C:\\site", sessionId: null, updatedAt: 1, ...patch,
 });
 
 test("copying a chat takes everything but its goal", () => {
   const now = set({ goal: "Mine" });
   const setup: ChatSetup = { ...BLANK, job: "app", goal: "Theirs", note: "n", files: ["a.md"], skills: ["short"], tools: [], cpu: 30 };
   const copied = takeOver(now, chatChoices(chat({ setup })));
-  assert.deepEqual(copied, { cwd: "C:\\site", pace: "quiet", setup: { ...setup, goal: "Mine" } });
+  assert.deepEqual(copied, { cwd: "C:\\site", pace: "quiet", model: "m", effort: "high", setup: { ...setup, goal: "Mine" } });
   assert.equal(takeOver(now, chatChoices(chat({ mode: "acceptEdits" }))).setup.can.edit, "yes");
   assert.deepEqual(chatChoices(chat({ mode: "bypassPermissions" })).setup.can, { ...BLANK.can, edit: "yes" });
 });
@@ -87,8 +87,9 @@ test("having every tool on means no limit", () => {
 });
 
 test("a chat starts out asking, with its limits in the setup", () => {
-  const settings = { provider: "p", model: "m", mode: "bypassPermissions" } as Settings;
-  const options = toOptions(set({ goal: " Go ", skills: ["short", "gone"] }), settings, catalog);
+  const settings = { provider: "p", model: "m", effort: "low", mode: "bypassPermissions" } as Settings;
+  const options = toOptions({ ...set({ goal: " Go ", skills: ["short", "gone"] }), effort: "max" }, settings, catalog);
+  assert.deepEqual([options.provider, options.model, options.effort], ["p", "default", "max"]);
   assert.deepEqual([options.mode, options.setup!.goal, options.setup!.skills], ["manual", "Go", ["short"]]);
 });
 

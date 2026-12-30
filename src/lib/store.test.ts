@@ -47,6 +47,7 @@ const meta = (id: string, patch: Partial<ConversationMeta> = {}): ConversationMe
   title: id,
   provider: "p",
   model: "m",
+  effort: "default",
   mode: "manual",
   pace: "balanced",
   setup: null,
@@ -92,6 +93,38 @@ beforeEach(async () => {
   await settle();
   useApp.setState(useApp.getInitialState(), true);
   calls = [];
+});
+
+test("an update is offered, and offered again if installing it fails", async () => {
+  const looking = store.lookForUpdate();
+  await answer("update_check", "0.3.0");
+  await looking;
+  assert.deepEqual(get().update, { version: "0.3.0", installing: false });
+  store.installUpdate();
+  assert.equal(get().update.installing, true);
+  sent("update_install")[0].reject("no internet");
+  await settle();
+  assert.deepEqual([get().update.installing, get().problem], [false, "no internet"]);
+});
+
+test("a chat that goes on in another app shows what is new", async () => {
+  server.snapshot(snapshot({ chats: [meta("on"), meta("off")] }));
+  for (const id of ["off", "on"]) {
+    const opened = store.openChat(id);
+    assert.equal(get().opening, id);
+    await answer("get_conversation", chat(id, 0, user("u1")));
+    await opened;
+  }
+  assert.deepEqual([get().opening, get().activeId], [null, "on"]);
+  calls = [];
+  // A new name is no reason to read it again; a later time is.
+  server.event({ type: "chat", meta: meta("on", { title: "New" }) });
+  assert.equal(sent("get_conversation").length, 0);
+  for (const id of ["on", "off"]) server.event({ type: "chat", meta: meta(id, { updatedAt: 2 }) });
+  assert.deepEqual(sent("get_conversation").map((c) => c.params.id), ["on"]);
+  assert.equal(get().open.off, undefined);
+  await answer("get_conversation", chat("on", 0, user("u1"), reply("r1", "More")));
+  assert.deepEqual([get().open.on.messages.length, get().open.on.updatedAt], [2, 2]);
 });
 
 test("a new chat shows at once, then takes the real messages and streams", async () => {
@@ -212,7 +245,7 @@ test("a reconnect fetches the open chat again and catches up on what was missed"
 test("options are kept per chat and remembered, except bypass", async () => {
   await openIdle("a");
   store.setOptions({ mode: "bypassPermissions", pace: "blitz" });
-  assert.deepEqual(sent("set_chat_options")[0].params.options, { provider: "p", model: "m", mode: "bypassPermissions", pace: "blitz", setup: null, cwd: null });
+  assert.deepEqual(sent("set_chat_options")[0].params.options, { provider: "p", model: "m", effort: "default", mode: "bypassPermissions", pace: "blitz", setup: null, cwd: null });
   assert.deepEqual([get().settings.mode, get().settings.pace], ["manual", "blitz"]);
   sent("set_chat_options")[0].reject("Not from a phone.");
   await settle();

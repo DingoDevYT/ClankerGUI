@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronLeft, File, Folder, FolderOpen, type LucideIcon, MessageSquare, Moon, Plus, StickyNote, X, Zap } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, File, Folder, FolderOpen, type LucideIcon, MessageSquare, Moon, Plus, StickyNote, X, Zap } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { tintColor } from "../mascot/engine";
 import { fileName, isImage, recentFolders } from "../lib/conversation";
@@ -10,6 +10,7 @@ import { catalogKey, changeSettings, loadCatalog, useApp } from "../lib/store";
 import type { Catalog, ChatOptions, ChatSetup, Draft, Leave, PaceId } from "../lib/types";
 import { LoadoutBar } from "./LoadoutBar";
 import { Mascot } from "./Mascot";
+import { ModelMenu, modelText } from "./ModelMenu";
 import { SetupPicker } from "./SetupPicker";
 import { Icon, Menu, MenuItem } from "./ui";
 
@@ -402,7 +403,7 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads = ownThreads
   const remote = useApp((s) => s.remote);
   const chats = useApp((s) => s.chats);
   const ready = useApp((s) => s.status?.ready);
-  const [choices, setChoices] = useState<Choices>({ cwd, pace: settings.pace, setup: BLANK });
+  const [choices, setChoices] = useState<Choices>({ cwd, pace: settings.pace, model: settings.model, effort: settings.effort, setup: BLANK });
   const [photos, setPhotos] = useState<string[]>([]);
   const { setup } = choices;
   const folder = { ...settings, setup: null, cwd: choices.cwd };
@@ -427,7 +428,9 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads = ownThreads
   };
   const start = () => {
     const recentSkills = remember(settings.recentSkills ?? [], setup.skills);
-    if (setup.skills.length) changeSettings({ recentSkills });
+    const { model, effort } = choices;
+    // The next chat starts out with the same model, as it does when it is changed inside a chat.
+    changeSettings({ model, effort, ...(setup.skills.length && { recentSkills }) });
     onStart(toOptions(choices, settings, catalog), { text: setup.goal.trim(), attachments: photos });
   };
   return (
@@ -477,6 +480,21 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads = ownThreads
             </Question>
             <Question title="What is it allowed to do?">
               <Permissions can={setup.can} onChange={(can) => changeSetup({ can })} />
+            </Question>
+            <Question title="Which model, and how hard should it think?">
+              <Menu
+                label="Model and effort"
+                place="bottom span-right"
+                triggerClass={`${CARD} flex h-[3.375rem] w-full items-center justify-between px-4 text-[0.96875rem] font-semibold hover:bg-hover`}
+                trigger={
+                  <>
+                    {modelText(catalog?.models, choices)}
+                    <Icon of={ChevronDown} className="text-faint" />
+                  </>
+                }
+              >
+                <ModelMenu models={catalog?.models} model={choices.model} effort={choices.effort} onChange={change} />
+              </Menu>
             </Question>
             <Question title="How hard can it push your PC?">
               <Push choices={choices} threads={threads} onChange={change} onSetup={changeSetup} />

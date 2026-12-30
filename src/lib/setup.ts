@@ -8,6 +8,8 @@ type Can = ChatSetup["can"];
 export interface Choices {
   cwd: string | null;
   pace: PaceId;
+  model: string;
+  effort: string;
   setup: ChatSetup;
 }
 
@@ -75,22 +77,22 @@ export function pickJob(choices: Choices, job: Job | null, catalog?: Catalog, ol
 }
 
 /** What a chat was set up with. One that skipped the screen has only its permission mode to go by. */
-export function chatChoices({ cwd, pace, mode, setup }: ConversationMeta): Choices {
+export function chatChoices({ cwd, pace, model, effort, mode, setup }: ConversationMeta): Choices {
   const can: Can = { ...ASK, edit: mode === "manual" || mode === "plan" ? "ask" : "yes" };
-  return { cwd, pace, setup: setup ?? { ...BLANK, can } };
+  return { cwd, pace, model, effort, setup: setup ?? { ...BLANK, can } };
 }
 
 /** Takes over everything but the goal. Phones may not free commands, nor open folders of their own. */
 export function takeOver(now: Choices, from: Choices, phoneFolders?: (string | null)[]): Choices {
-  const { cwd, pace, setup } = from;
-  const taken = { cwd, pace, setup: { ...setup, goal: now.setup.goal } };
+  const { cwd, pace, model, effort, setup } = from;
+  const taken = { cwd, pace, model, effort, setup: { ...setup, goal: now.setup.goal } };
   if (!phoneFolders) return taken;
   if (setup.can.run === "yes") taken.setup.can = { ...setup.can, run: "ask" };
   if (cwd && !phoneFolders.includes(cwd)) taken.cwd = now.cwd;
   return taken;
 }
 
-const withoutGoal = ({ cwd, pace, setup }: Choices): Choices => ({ cwd, pace, setup: { ...setup, goal: "" } });
+const withoutGoal = ({ cwd, pace, model, effort, setup }: Choices): Choices => ({ cwd, pace, model, effort, setup: { ...setup, goal: "" } });
 
 export const isLoadout = (choices: Choices, loadout: Loadout) => same(withoutGoal(choices), withoutGoal(loadout));
 
@@ -156,8 +158,8 @@ export function honestNote({ edit, run, publish }: Can) {
 }
 
 /** The setup carries the permissions, so the chat itself starts out asking. */
-export function toOptions({ cwd, pace, setup }: Choices, { provider, model }: Settings, catalog?: Catalog): ChatOptions {
+export function toOptions({ cwd, pace, model, effort, setup }: Choices, { provider }: Settings, catalog?: Catalog): ChatOptions {
   const known = new Set(catalog?.commands.map((c) => c.id));
   const skills = catalog ? setup.skills.filter((id) => known.has(id)) : setup.skills;
-  return { provider, model, mode: "manual", pace, cwd, setup: { ...setup, goal: setup.goal.trim(), note: setup.note.trim(), skills } };
+  return { provider, model, effort, mode: "manual", pace, cwd, setup: { ...setup, goal: setup.goal.trim(), note: setup.note.trim(), skills } };
 }

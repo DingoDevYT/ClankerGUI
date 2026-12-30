@@ -1,4 +1,5 @@
 pub mod claude_cli;
+pub mod claude_past;
 #[cfg(test)]
 pub mod fake;
 mod planned;
@@ -49,10 +50,22 @@ impl Choice {
     }
 }
 
+#[derive(Serialize, Clone)]
+pub struct Model {
+    #[serde(flatten)]
+    pub choice: Choice,
+    /// The full name behind a short one such as "opus".
+    pub full: String,
+    /// How hard it can be told to think, least first.
+    pub efforts: Vec<String>,
+    /// A newer one took its place.
+    pub older: bool,
+}
+
 /// What a provider offers in a given folder.
 #[derive(Serialize, Default)]
 pub struct Catalog {
-    pub models: Vec<Choice>,
+    pub models: Vec<Model>,
     /// Slash commands and skills; `id` is what follows the slash.
     pub commands: Vec<Choice>,
     /// Tool servers, such as Blender or Roblox Studio.
@@ -82,6 +95,15 @@ pub struct HistoryMessage {
     pub text: String,
 }
 
+/// How a provider picks up what was said before.
+#[derive(Clone)]
+pub enum Resume {
+    /// Its own session, as it reported it in `ProviderEvent::Session`.
+    Own(String),
+    /// The transcript of a chat that began in another app, which must be left as it is.
+    Copy(String),
+}
+
 #[derive(Clone)]
 pub struct TurnRequest {
     pub conversation_id: String,
@@ -90,13 +112,14 @@ pub struct TurnRequest {
     pub prompt: String,
     pub images: Vec<PathBuf>,
     pub model: String,
+    /// "default", or one of the model's `efforts`.
+    pub effort: String,
     pub mode: String,
     /// Which of Settings::paces the chat runs at.
     pub pace: String,
     pub setup: Option<ChatSetup>,
     pub cwd: PathBuf,
-    /// The provider's own session, as it reported it in `ProviderEvent::Session`.
-    pub session_id: Option<String>,
+    pub resume: Option<Resume>,
     /// Earlier messages as plain text, for providers that keep no session of their own.
     pub history: Vec<HistoryMessage>,
 }

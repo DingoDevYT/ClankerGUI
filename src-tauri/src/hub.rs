@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     iter, mem,
     path::{Path, PathBuf},
@@ -24,12 +24,12 @@ use crate::{
     conversation::{apply_event, has_attachment, is_image, message_text, title},
     images, job, pace,
     providers::{
-        Outside,
-        Catalog, Decision, EventSink, HistoryMessage, PermissionReply, ProviderEvent, ProviderInfo,
-        ProviderRegistry, ProviderStatus, TurnControl, TurnRequest, TurnSummary,
+        Catalog, Decision, EventSink, HistoryMessage, Outside, PermissionReply, ProviderEvent, ProviderInfo,
+        ProviderRegistry, ProviderStatus, Resume, TurnControl, TurnRequest, TurnSummary,
+        claude_past::{self, Past},
     },
-    setup::{Can, ChatSetup, Leave},
-    store::{Conversation, ConversationMeta, Device, Settings, Store},
+    setup::{Can, ChatSetup, Leave, usual},
+    store::{Conversation, ConversationMeta, Device, Origin, Settings, Store},
     util::{now_ms, random},
 };
 
@@ -52,6 +52,8 @@ pub struct Draft {
 pub struct ChatOptions {
     pub provider: String,
     pub model: String,
+    #[serde(default = "usual")]
+    pub effort: String,
     pub mode: String,
     pub pace: String,
     pub setup: Option<ChatSetup>,
@@ -415,8 +417,93 @@ impl Hub {
     }
 
     pub fn conversation(&self, id: &str) -> Result<FetchedConversation, String> {
+        self.catch_up(id)?;
         let state = self.state.lock().unwrap();
         Ok(FetchedConversation { chat: self.chat(&state, id)?, seq: state.seq })
+    }
+
+    /// Reads what a chat from another app has gained since. A long one takes a moment, so this
+    /// comes before anything that locks the hub.
+    fn catch_up(&self, id: &str) -> Result<(), String> {
+        let behind = |origin: &Origin| origin.following && claude_past::stamp(Path::new(&origin.transcript)) != origin.read;
+        let Some(origin) = self.store.origin(id)?.filter(behind) else { return Ok(()) };
+        // Once the transcript is gone, the copy here is all there is.
+        let Some(read) = claude_past::stamp(Path::new(&origin.transcript)) else { return Ok(()) };
+        let messages = claude_past::messages(Path::new(&origin.transcript))?;
+        let _state = self.state.lock().unwrap();
+        // It may have gone on here in the meantime.
+        if self.store.origin(id)?.is_some_and(|now| now.following) {
+            self.store.save_messages(id, &messages)?;
+            self.store.save_origin(&Origin { read: Some(read), ..origin })?;
+        }
+        Ok(())
+    }
+
+    /// Brings in the chats the owner has in other apps, and what changed about them there.
+    /// One that was continued or deleted here is left alone.
+    pub fn follow_past(&self, found: Vec<Past>) -> Result<(), String> {
+        let state = &mut *self.state.lock().unwrap();
+        let settings = self.store.settings()?;
+        let chats = self.store.list()?;
+        let own: HashSet<&String> = chats.iter().filter_map(|chat| chat.session_id.as_ref()).collect();
+        let origins: HashMap<String, Origin> = self.store.origins()?.into_iter().map(|o| (o.key.clone(), o)).collect();
+        for past in found {
+            let transcript = past.transcript.to_string_lossy().into_owned();
+            match origins.get(&past.key) {
+                None if past.archived || own.contains(&past.session_id) => {}
+                None => {
+                    let id = random::<16>();
+                    // Never asking has to be chosen here again.
+                    let mode = if past.mode == BYPASS { settings.mode.clone() } else { past.mode };
+                    let meta = ConversationMeta {
+                        id: id.clone(),
+                        title: past.title.clone(),
+                        provider: "claude-cli".into(),
+                        model: past.model,
+                        effort: past.effort,
+                        mode,
+                        pace: settings.pace.clone(),
+                        cwd: past.cwd,
+                        session_id: Some(past.session_id.clone()),
+                        updated_at: past.updated_at,
+                        setup: None,
+                    };
+                    self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
+                    self.store.save_origin(&Origin {
+                        key: past.key,
+                        chat: id,
+                        session_id: past.session_id,
+                        transcript,
+                        title: past.title,
+                        following: true,
+                        read: None,
+                    })?;
+                    state.emit(ServerEvent::Chat { meta });
+                }
+                Some(origin) if !origin.following => {}
+                Some(origin) if past.archived => {
+                    self.store.delete(&origin.chat)?;
+                    self.store.forget_origin(&origin.chat)?;
+                    state.emit(ServerEvent::ChatDeleted { id: origin.chat.clone() });
+                }
+                Some(origin) => {
+                    let Some(old) = chats.iter().find(|chat| chat.id == origin.chat) else { continue };
+                    let mut meta = old.clone();
+                    (meta.updated_at, meta.session_id) = (past.updated_at, Some(past.session_id.clone()));
+                    // A name given here stays, until it gets a new one over there.
+                    if past.title != origin.title {
+                        meta.title = past.title.clone();
+                    }
+                    if meta != *old {
+                        self.store.save_meta(&meta)?;
+                        let (session_id, title) = (past.session_id, past.title);
+                        self.store.save_origin(&Origin { session_id, transcript, title, ..origin.clone() })?;
+                        state.emit(ServerEvent::Chat { meta });
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn change(
@@ -425,13 +512,13 @@ impl Hub {
         change: impl FnOnce(&mut ConversationMeta) -> Result<(), String>,
     ) -> Result<(), String> {
         let state = &mut *self.state.lock().unwrap();
-        let mut chat = self.chat(state, id)?;
-        change(&mut chat.meta)?;
-        self.store.save(&chat)?;
+        let mut meta = self.chat(state, id)?.meta;
+        change(&mut meta)?;
+        self.store.save_meta(&meta)?;
         if let Some(run) = state.runs.get_mut(id) {
-            run.chat.meta = chat.meta.clone();
+            run.chat.meta = meta.clone();
         }
-        state.emit(ServerEvent::Chat { meta: chat.meta });
+        state.emit(ServerEvent::Chat { meta });
         Ok(())
     }
 
@@ -448,9 +535,9 @@ impl Hub {
             if let Client::Phone(_) = client {
                 self.check_options(&options, Some(meta))?;
             }
-            let ChatOptions { provider, model, mode, pace, setup, cwd } = options;
+            let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
             let session_id = meta.session_id.take().filter(|_| meta.provider == provider);
-            *meta = ConversationMeta { provider, model, mode, pace, setup, cwd, session_id, ..meta.clone() };
+            *meta = ConversationMeta { provider, model, effort, mode, pace, setup, cwd, session_id, ..meta.clone() };
             Ok(())
         })?;
         pace::apply(&self.store.settings()?, Some((id, &pace)));
@@ -464,6 +551,7 @@ impl Hub {
                 images::remove_pasted(&self.images, &chat.messages);
             }
             self.store.delete(id)?;
+            self.store.stop_following(id)?;
             if let Some(run) = state.runs.remove(id) {
                 run.cancel.cancel();
             }
@@ -495,6 +583,7 @@ impl Hub {
         if draft.text.trim().is_empty() && draft.attachments.is_empty() {
             return Err("There is nothing to send.".into());
         }
+        self.catch_up(&id)?;
         let state = &mut *self.state.lock().unwrap();
         let is_phone = matches!(client, Client::Phone(_));
         if is_phone {
@@ -518,10 +607,11 @@ impl Hub {
                 if is_phone {
                     self.check_options(&options, None)?;
                 }
-                let ChatOptions { provider, model, mode, pace, setup, cwd } = options;
+                let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
                 let title = title(&draft.text, &draft.attachments);
                 let (session_id, updated_at) = (None, now_ms());
-                let meta = ConversationMeta { id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup };
+                let meta =
+                    ConversationMeta { id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup };
                 Conversation { meta, messages: vec![] }
             }
         };
@@ -603,7 +693,7 @@ impl Hub {
         let reply = json!({ "id": turn, "role": "assistant", "parts": [] });
         chat.meta.updated_at = now_ms();
         chat.messages.extend(user.iter().chain([&reply]).cloned());
-        let unsaved = self.store.save(&chat).is_err();
+        let unsaved = self.store.save(&chat).is_err() || self.store.stop_following(&chat.meta.id).is_err();
         let meta = chat.meta.clone();
         let run = RunState { started_at: now_ms(), status: None, permissions: vec![] };
         let cancel = CancellationToken::new();
@@ -747,11 +837,11 @@ impl Hub {
         let settings = match client {
             Client::Phone(_) => {
                 let current = self.store.settings()?;
-                let Settings { theme, name, model, mode, pace, loadouts, recent_skills, .. } = wanted;
+                let Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, .. } = wanted;
                 if !["dark", "light", "system"].contains(&theme.as_str()) {
                     return Err("There is no such theme.".into());
                 }
-                self.check_choices(&current.provider, &model, &mode, &pace, Some(&current.mode))?;
+                self.check_choices(&current.provider, &model, &effort, &mode, &pace, Some(&current.mode))?;
                 for loadout in &loadouts {
                     let old = current.loadouts.iter().find(|old| old.id == loadout.id);
                     if old.is_none_or(|old| old.setup.can != loadout.setup.can) {
@@ -761,7 +851,7 @@ impl Hub {
                         self.check_folder(loadout.cwd.as_deref().unwrap_or_default())?;
                     }
                 }
-                Settings { theme, name, model, mode, pace, loadouts, recent_skills, ..current }
+                Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, ..current }
             }
             _ => wanted,
         };
@@ -774,17 +864,25 @@ impl Hub {
     /// What a provider needs to work on a chat, with nothing to say yet.
     fn request(&self, meta: &ConversationMeta) -> TurnRequest {
         let cwd = meta.cwd.as_ref().filter(|c| !c.is_empty());
+        // Until it has a session of its own, a chat from another app goes on from a copy.
+        let origin = self.store.origin(&meta.id).ok().flatten();
+        let origin = origin.filter(|origin| meta.session_id.as_ref() == Some(&origin.session_id));
+        let resume = match origin {
+            Some(Origin { transcript, .. }) => Path::new(&transcript).is_file().then_some(Resume::Copy(transcript)),
+            None => meta.session_id.clone().map(Resume::Own),
+        };
         TurnRequest {
             conversation_id: meta.id.clone(),
             title: meta.title.clone(),
             prompt: String::new(),
             images: vec![],
             model: meta.model.clone(),
+            effort: meta.effort.clone(),
             mode: meta.mode.clone(),
             pace: meta.pace.clone(),
             setup: meta.setup.clone(),
             cwd: cwd.map_or_else(|| self.workspace.clone(), PathBuf::from),
-            session_id: meta.session_id.clone(),
+            resume,
             history: vec![],
         }
     }
@@ -802,7 +900,10 @@ impl Hub {
     pub async fn follow_remote_setting(&self) -> Result<(), String> {
         let ids: Vec<String> = if self.store.settings()?.remote_control {
             let chats = self.store.list()?;
-            let newest = chats.into_iter().filter(|chat| chat.updated_at > now_ms() - RECENT);
+            let elsewhere: HashSet<String> =
+                self.store.origins()?.into_iter().filter(|o| o.following).map(|o| o.chat).collect();
+            let recent = |chat: &ConversationMeta| chat.updated_at > now_ms() - RECENT && !elsewhere.contains(&chat.id);
+            let newest = chats.into_iter().filter(recent);
             newest.take(MAX_SHARED).map(|chat| chat.id).collect()
         } else {
             self.state.lock().unwrap().remote_links.keys().cloned().collect()
@@ -851,6 +952,7 @@ impl Hub {
         &self,
         provider: &str,
         model: &str,
+        effort: &str,
         mode: &str,
         pace: &str,
         current_mode: Option<&str>,
@@ -860,16 +962,16 @@ impl Hub {
         if !allowed && current_mode != Some(mode) {
             return Err("That permission mode cannot be chosen from a phone.".into());
         }
-        // It becomes a command line argument, and must not pass for an option.
-        if model.starts_with('-') || !["blitz", "balanced", "quiet"].contains(&pace) {
-            return Err("There is no such model or pace.".into());
+        // They become command line arguments, and must not pass for options.
+        if model.starts_with('-') || effort.starts_with('-') || !["blitz", "balanced", "quiet"].contains(&pace) {
+            return Err("There is no such model, effort or pace.".into());
         }
         Ok(())
     }
 
     fn check_options(&self, options: &ChatOptions, current: Option<&ConversationMeta>) -> Result<(), String> {
-        let ChatOptions { provider, model, mode, pace, setup, cwd } = options;
-        self.check_choices(provider, model, mode, pace, current.map(|m| m.mode.as_str()))?;
+        let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
+        self.check_choices(provider, model, effort, mode, pace, current.map(|m| m.mode.as_str()))?;
         match (current, setup) {
             (Some(meta), setup) if meta.setup != *setup => {
                 return Err("Phones cannot change what a chat was allowed to do when it started.".into());
@@ -972,6 +1074,7 @@ pub mod tests {
     use super::*;
     use crate::providers::fake::{EDITED, FakeProvider};
     use crate::setup::Loadout;
+    use std::fs;
     use tokio::time::timeout;
 
     pub fn hub() -> Arc<Hub> {
@@ -983,7 +1086,8 @@ pub mod tests {
     pub fn options() -> ChatOptions {
         ChatOptions {
             provider: "fake".into(),
-            model: "default".into(),
+            model: usual(),
+            effort: usual(),
             mode: "manual".into(),
             pace: "balanced".into(),
             setup: None,
@@ -1215,7 +1319,7 @@ pub mod tests {
 
         let loadout = |id: &str, name: &str, options: ChatOptions, cwd: Option<&str>| {
             let (setup, cwd) = (options.setup.unwrap(), cwd.map(String::from));
-            Loadout { id: id.into(), name: name.into(), cwd, pace: "quiet".into(), setup }
+            Loadout { id: id.into(), name: name.into(), cwd, pace: "quiet".into(), model: usual(), effort: usual(), setup }
         };
         let save = |loadouts: &[Loadout], client: Client| {
             hub.save_settings(Settings { loadouts: loadouts.to_vec(), provider: "fake".into(), ..Default::default() }, &client)
@@ -1240,5 +1344,64 @@ pub mod tests {
         assert!(hub.check_file(EDITED, crate::conversation::has_change).is_ok());
         assert!(hub.check_file(EDITED, has_attachment).is_err());
         assert!(hub.check_file(&EDITED.to_lowercase(), crate::conversation::has_change).is_err());
+    }
+    fn past(key: &str, transcript: PathBuf) -> Past {
+        Past {
+            key: key.into(),
+            session_id: format!("session of {key}"),
+            transcript,
+            title: "Boats".into(),
+            cwd: None,
+            updated_at: 5,
+            model: "claude-opus-5-6".into(),
+            effort: "xhigh".into(),
+            mode: BYPASS.into(),
+            archived: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn chats_from_other_apps_are_followed_until_they_go_on_here() {
+        use crate::providers::claude_past::tests::short_chat;
+        let hub = hub();
+        let boats = past("a", short_chat("Sail"));
+        let archived = Past { archived: true, ..past("b", short_chat("Old")) };
+        hub.follow_past(vec![boats.clone(), archived]).unwrap();
+        let chats = hub.store.list().unwrap();
+        assert_eq!(chats.len(), 1);
+        let ConversationMeta { id, effort, mode, .. } = chats[0].clone();
+        assert_eq!((effort.as_str(), mode.as_str()), ("xhigh", "manual"), "never asking is not taken over");
+
+        // Its messages arrive as it is opened, and again once there are more.
+        let said = |hub: &Hub| message_text(&hub.conversation(&id).unwrap().chat.messages[0]);
+        assert_eq!(said(&hub), "Sail");
+        fs::copy(short_chat("Sail further"), &boats.transcript).unwrap();
+        assert_eq!(said(&hub), "Sail further");
+
+        // A new name over there wins, but looking again does not undo one given here.
+        hub.rename(&id, "Mine".into()).unwrap();
+        hub.follow_past(vec![Past { updated_at: 6, ..boats.clone() }]).unwrap();
+        let title = |hub: &Hub| hub.store.list().unwrap()[0].title.clone();
+        assert_eq!(title(&hub), "Mine");
+        hub.follow_past(vec![Past { updated_at: 7, title: "Ships".into(), ..boats.clone() }]).unwrap();
+        assert_eq!(title(&hub), "Ships");
+
+        // Going on works on a copy until the chat has a session of its own.
+        let meta = |hub: &Hub| hub.store.list().unwrap()[0].clone();
+        assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Copy(_))));
+        hub.send(id.clone(), draft("Go on", &[]), None, Client::Desktop).unwrap();
+        assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Copy(_))));
+        hub.store.save_meta(&ConversationMeta { session_id: Some("own".into()), ..meta(&hub) }).unwrap();
+        assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Own(id)) if id == "own"));
+        hub.follow_past(vec![Past { updated_at: 9, title: "Theirs".into(), ..boats.clone() }]).unwrap();
+        assert_eq!((title(&hub), hub.store.list().unwrap().len()), ("Ships".into(), 1));
+
+        // Deleted here, it does not come back. Archived over there, it goes.
+        hub.delete(&id).await.unwrap();
+        let other = past("c", short_chat("Row"));
+        hub.follow_past(vec![boats, other.clone()]).unwrap();
+        assert_eq!(meta(&hub).session_id.as_deref(), Some("session of c"));
+        hub.follow_past(vec![Past { archived: true, ..other }]).unwrap();
+        assert!(hub.store.list().unwrap().is_empty());
     }
 }

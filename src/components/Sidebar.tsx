@@ -1,17 +1,17 @@
 import { ChevronRight, Ellipsis, PanelLeft, Pencil, Plus, Settings, Smartphone, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { fileName, stylesFolder } from "../lib/conversation";
+import { fileName, projectFolder, stylesFolder } from "../lib/conversation";
 import { chatLook, countHelpers, projectColor, tintFor } from "../lib/crew";
 import { deleteChat, goHome, newChat, openChat, openHelper, renameChat, setRemoteControl, useApp } from "../lib/store";
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { ClankFace, Mascot } from "./Mascot";
 import { OvernightButton } from "./OvernightBar";
-import { ModelPicker } from "./Pickers";
 import { openProjectMenu, ProjectStyleMenu } from "./StylePicker";
 import { StyleSlot } from "./StyleSlot";
 import { Icon, IconButton, Menu, MenuItem } from "./ui";
+import { UpdateButton } from "./Updates";
 
 const SHOWN = 6;
 
@@ -19,6 +19,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
   const active = useApp((s) => s.activeId === chat.id);
   const look = useApp(useShallow((s) => chatLook(s, chat.id)));
   const running = useApp((s) => !!s.runs[chat.id]);
+  const opening = useApp((s) => s.opening === chat.id);
   const link = useApp((s) => s.remoteLinks[chat.id]);
   const remote = useApp((s) => s.remote);
   const helpers = useApp((s) => (s.runs[chat.id] ? countHelpers(s.open[chat.id]?.messages.at(-1)) : 0));
@@ -69,6 +70,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
         {icons === "dot" && look.text && <span className={`ml-1 size-1.5 shrink-0 rounded-full bg-accent ${running ? "working-dot" : ""}`} />}
         <span data-part="chat-title" className={`truncate ${icons === "clank" ? "" : "first:pl-1"} ${active || look.text ? "font-semibold text-fg" : "text-muted"}`}>{chat.title}</span>
         <span className="sr-only">{look.text}</span>
+        {opening && <span aria-label="Opening" className="working-dot ml-auto size-1.5 shrink-0 rounded-full bg-accent" />}
       </button>
       {look.form === "padlock" && <span className="ml-1.5 shrink-0 rounded-lg bg-accent px-2 py-0.5 text-xs font-bold text-accent-ink">Needs you</span>}
       {helpers > 0 && (
@@ -151,7 +153,7 @@ export function Project({ cwd, chats }: { cwd: string; chats: ConversationMeta[]
 export function Projects() {
   const chats = useApp((s) => s.chats);
   // Chats arrive newest first, so projects come out in order of recent use too.
-  const projects = useMemo(() => Map.groupBy(chats, (c) => stylesFolder(c.cwd) ?? c.cwd ?? ""), [chats]);
+  const projects = useMemo(() => Map.groupBy(chats, (c) => stylesFolder(c.cwd) ?? projectFolder(c.cwd) ?? ""), [chats]);
   if (useLayout("chats") === "recent") {
     return (
       <section data-part="project">
@@ -165,7 +167,20 @@ export function Projects() {
   return [...projects].map(([cwd, group]) => <Project key={cwd} cwd={cwd} chats={group} />);
 }
 
+/** Says whether Claude is there. The model belongs to a chat, so it is chosen in the chat. */
+function ProviderState() {
+  const { ready, message, version } = useApp((s) => s.status) ?? {};
+  const name = useApp((s) => s.providers.find((p) => p.id === s.settings.provider)?.name);
+  return (
+    <div title={message ?? version ?? undefined} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 text-muted">
+      <span className={`size-1.5 shrink-0 rounded-full ${ready ? "bg-ok" : ready === false ? "bg-danger" : "bg-faint"}`} />
+      <span className="truncate">{name}</span>
+    </div>
+  );
+}
+
 export function Sidebar() {
+  const remote = useApp((s) => s.remote);
   const empty = useApp((s) => !s.chats.length);
   return (
     <aside data-part="sidebar" className="flex w-[var(--sidebar-width,18rem)] shrink-0 flex-col bg-sidebar">
@@ -191,8 +206,9 @@ export function Sidebar() {
         {empty && <p className="px-2.5 pt-2 text-xs text-faint">Your chats will show up here, grouped by project folder.</p>}
       </nav>
       <StyleSlot name="sidebar-bottom" />
+      {!remote && <UpdateButton />}
       <div data-part="sidebar-bottom" className="flex items-center gap-1 p-2">
-        <ModelPicker sidebar />
+        <ProviderState />
         <OvernightButton />
         <IconButton icon={Settings} label="Settings (Ctrl+,)" onClick={() => useApp.setState({ settingsOpen: true })} />
       </div>

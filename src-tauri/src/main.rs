@@ -18,11 +18,13 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::Arc,
+    thread,
+    time::Duration,
 };
 
 use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot};
 use overnight::{Overnight, Plan, UsageWindow};
-use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus};
+use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
 use remote::{Pairing, Remote, RemoteStatus};
 use report::Report;
 use store::{Settings, Store};
@@ -33,6 +35,9 @@ use tauri::{
     ipc::{Channel, InvokeBody, Request},
 };
 use tauri_plugin_updater::{Update, UpdaterExt};
+
+/// How often to look for chats the owner had in the Claude app or a terminal.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 /// Previews run model-written HTML: scripts and styles may come from common CDNs, but
 /// the page gets no network requests of its own and no access to the app.
@@ -254,6 +259,13 @@ fn asset(app: &AppHandle, path: &str) -> Option<(Vec<u8>, String)> {
 
 fn main() {
     tauri::Builder::default()
+        // Two at once would both write to the same chats, so a second start shows the first. This has to come first.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -293,6 +305,16 @@ fn main() {
             let overnight = Overnight::open(hub.clone(), &data)?;
             let _ = hub.overnight.set(overnight.clone());
             tauri::async_runtime::spawn(overnight.run());
+            let shared = hub.clone();
+            thread::spawn(move || {
+                let mut finder = Finder::new();
+                loop {
+                    if let Err(error) = shared.follow_past(finder.find()) {
+                        eprintln!("Could not bring in chats from Claude Code: {error}");
+                    }
+                    thread::sleep(LOOK_EVERY);
+                }
+            });
             app.manage(hub);
             app.manage(styles);
             app.manage(remote.clone());

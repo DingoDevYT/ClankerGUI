@@ -851,6 +851,7 @@ mod tests {
             title: format!("Mentions {}", path("secret.txt")),
             provider: "fake".into(),
             model: "default".into(),
+            effort: "default".into(),
             mode: mode.into(),
             pace: "balanced".into(),
             cwd: Some("C:\\used".into()),
@@ -904,6 +905,7 @@ mod tests {
             (options("manual", json!("C:\\USED")), false),
             (json!({ "provider": "fake", "model": "--x", "mode": "manual", "pace": "quiet", "cwd": null }), false),
             (json!({ "provider": "fake", "model": "x", "mode": "manual", "pace": "x", "cwd": null }), false),
+            (json!({ "provider": "fake", "model": "x", "effort": "--x", "mode": "manual", "pace": "quiet", "cwd": null }), false),
             (json!({ "provider": "nobody", "model": "x", "mode": "manual", "pace": "quiet", "cwd": null }), false),
         ];
         for (index, (options, allowed)) in choices.into_iter().enumerate() {

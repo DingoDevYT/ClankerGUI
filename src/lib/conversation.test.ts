@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyEvent, countLines, findArtifacts, findChanges, recentFolders, stylesFolder } from "./conversation.ts";
+import { applyEvent, countLines, findArtifacts, findChanges, folderName, recentFolders, stylesFolder } from "./conversation.ts";
 import type { Message, ProviderEvent } from "./types.ts";
 
 const run = (...events: ProviderEvent[]) =>
@@ -28,6 +28,12 @@ test("finished code fences and edited pages become artifacts", () => {
   );
   assert.equal(findChanges([message]).length, 2);
   assert.deepEqual(countLines(change), { added: 1, removed: 1 });
+});
+
+test("chats that were given no folder say so", () => {
+  const scratch = "C:\\Users\\me\\AppData\\Roaming\\Claude\\scratch-workspaces\\a\\b\\scratch-2026-12-27-e31055";
+  assert.deepEqual([scratch, null, "C:\\work\\game"].map(folderName), ["No folder", "No folder", "game"]);
+  assert.deepEqual(recentFolders([{ cwd: scratch }, { cwd: "C:\\a" }]), ["C:\\a"]);
 });
 
 test("folders of styles are kept apart from projects", () => {

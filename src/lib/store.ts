@@ -2,7 +2,7 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { api } from "./api.ts";
-import { applyEvent } from "./conversation.ts";
+import { applyEvent, projectFolder } from "./conversation.ts";
 import { applyTheme } from "./theme.ts";
 import { type Link, transport } from "./transport.ts";
 import type {
@@ -48,6 +48,8 @@ interface AppState {
   /** Chats with their messages: those opened here, and every one with a reply being written. */
   open: Record<string, FetchedConversation>;
   activeId: string | null;
+  /** The chat that was picked and is still being read, which takes a moment for a long one. */
+  opening: string | null;
   /** What shows while no chat is open. */
   screen: "home" | "setup" | "fresh";
   totalMemory: number;
@@ -68,6 +70,8 @@ interface AppState {
   artifactId: string | null;
   helperId: string | null;
   settingsOpen: boolean;
+  /** The newer version waiting in the repo, if there is one. */
+  update: { version: string | null; installing: boolean };
   /** A problem with the app itself, shown until dismissed. */
   problem: string | null;
 }
@@ -87,6 +91,7 @@ export const useApp = create<AppState>()(() => ({
     defaultCwd: null,
     provider: "claude-cli",
     model: "default",
+    effort: "default",
     mode: "manual",
     pace: "balanced",
     remoteControl: false,
@@ -109,9 +114,10 @@ export const useApp = create<AppState>()(() => ({
   chats: [],
   open: {},
   activeId: null,
+  opening: null,
   screen: "home",
   totalMemory: 0,
-  fresh: { provider: "claude-cli", model: "default", mode: "manual", pace: "balanced", setup: null, cwd: null },
+  fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null },
   drafts: {},
   queues: {},
   runs: {},
@@ -125,6 +131,7 @@ export const useApp = create<AppState>()(() => ({
   artifactId: null,
   helperId: null,
   settingsOpen: false,
+  update: { version: null, installing: false },
   problem: null,
 }));
 
@@ -137,7 +144,7 @@ const omit = <T>(record: Record<string, T>, key: string) => {
 };
 const has = (chats: ConversationMeta[], id: string) => chats.some((c) => c.id === id);
 const newestFirst = (chats: ConversationMeta[]) => [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
-const pickOptions = ({ provider, model, mode, pace, setup, cwd }: ChatOptions): ChatOptions => ({ provider, model, mode, pace, setup, cwd });
+const pickOptions = ({ provider, model, effort, mode, pace, setup, cwd }: ChatOptions): ChatOptions => ({ provider, model, effort, mode, pace, setup, cwd });
 
 export const activeChat = (s: AppState) => (s.activeId ? s.open[s.activeId] : undefined);
 export const chatOptions = (s: AppState): ChatOptions => activeChat(s) ?? s.fresh;
@@ -239,19 +246,29 @@ export function changeSettings(patch: Partial<Settings>) {
   return api.saveSettings(settings).catch(report);
 }
 
+export async function lookForUpdate() {
+  const version = await api.updateCheck();
+  set((s) => ({ update: { ...s.update, version } }));
+}
+
+/** Closes the app and opens the new version, so this only comes back if it failed. */
+export function installUpdate() {
+  set((s) => ({ update: { ...s.update, installing: true } }));
+  api.updateInstall().catch((error) => {
+    set((s) => ({ update: { ...s.update, installing: false } }));
+    report(error);
+  });
+}
+
 // Chats
 
-let opening = "";
-
-export function newChat(cwd = get().settings.defaultCwd ?? chatOptions(get()).cwd) {
-  opening = "";
-  set({ activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd }), artifactId: null, helperId: null });
+export function newChat(cwd = get().settings.defaultCwd ?? projectFolder(chatOptions(get()).cwd)) {
+  set({ opening: null, activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd }), artifactId: null, helperId: null });
   loadCatalog();
 }
 
 export function goHome() {
-  opening = "";
-  set({ activeId: null, screen: "home", artifactId: null, helperId: null });
+  set({ opening: null, activeId: null, screen: "home", artifactId: null, helperId: null });
 }
 
 /** Starts a chat from the setup screen: straight away if there is something to say. */
@@ -268,14 +285,15 @@ export function startFresh(options?: ChatOptions) {
 }
 
 export async function openChat(id: string) {
-  opening = id;
+  set({ opening: id });
   try {
     if (!get().open[id]) await fetchChat(id);
     // Another chat may have been picked while this one was on its way.
-    if (opening !== id) return;
-    set((s) => ({ activeId: id, unread: omit(s.unread, id), artifactId: null, helperId: null }));
+    if (get().opening !== id) return;
+    set((s) => ({ opening: null, activeId: id, unread: omit(s.unread, id), artifactId: null, helperId: null }));
     loadCatalog();
   } catch (error) {
+    if (get().opening === id) set({ opening: null });
     report(error);
   }
 }
@@ -432,8 +450,16 @@ type TurnEvent = Extract<ServerEvent, { type: "turnStarted" | "turnEvents" | "tu
 
 function receive(event: ServerEvent) {
   switch (event.type) {
-    case "chat":
-      return set((s) => withMeta(s, event.meta));
+    case "chat": {
+      const { id, updatedAt } = event.meta;
+      const shown = get().open[id];
+      // Only the messages of a chat that goes on in another app get newer without a turn here.
+      const behind = shown && !get().runs[id] && updatedAt > shown.updatedAt;
+      set((s) => withMeta(s, event.meta));
+      if (behind && get().activeId === id) fetchQuietly(id);
+      else if (behind) set((s) => ({ open: omit(s.open, id) }));
+      return;
+    }
     case "chatDeleted":
       return forgetChat(event.id);
     case "queue":

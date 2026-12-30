@@ -369,6 +369,7 @@ impl Styles {
                 let options = ChatOptions {
                     provider: now.provider,
                     model: now.model,
+                    effort: now.effort,
                     mode: "acceptEdits".into(),
                     pace: now.pace,
                     setup: Some(setup),

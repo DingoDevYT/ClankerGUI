@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { api } from "../lib/api";
-import { fileName, messageText } from "../lib/conversation";
+import { fileName, messageText, projectFolder } from "../lib/conversation";
 import { activeDraft, activeRun, changeSettings, chatOptions, editDraft, newChat, openChat, setOptions, submitDraft, useApp } from "../lib/store";
 import { isLight } from "../lib/theme";
 import type { PaceId, Theme } from "../lib/types";
@@ -250,7 +250,7 @@ async function chats() {
   const usage = await api.usage().catch(() => []);
   return {
     open: s.activeId,
-    chats: s.chats.slice(0, 200).map(({ id, title, cwd }) => ({ id, title, project: cwd ? fileName(cwd) : null, running: !!s.runs[id], needsYou: !!s.runs[id]?.permissions.length, unread: !!s.unread[id] })),
+    chats: s.chats.slice(0, 200).map(({ id, title, cwd }) => ({ id, title, project: projectFolder(cwd) && fileName(cwd!), running: !!s.runs[id], needsYou: !!s.runs[id]?.permissions.length, unread: !!s.unread[id] })),
     usage: usage.map(({ id, percent }) => ({ window: id === "seven_day" ? "week" : "five hours", percent })),
   };
 }

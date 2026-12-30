@@ -6,8 +6,9 @@ A Windows desktop app for Claude Code, with an Android app that controls it from
 
 ## Download
 
-**[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** and open it. It installs, puts ClankerGUI on your desktop and Start menu, and starts it. Later versions are one click too: **Settings → Check for updates**. Your chats stay.
+**[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** and open it. It installs, puts ClankerGUI on your desktop and Start menu, and starts it. It looks for new versions by itself and shows **Update now** when there is one. Your chats stay.
 
+- If you downloaded this whole folder instead, double-click **Install or open ClankerGUI** in it. It installs ClankerGUI the first time and opens it after that.
 - It is not signed, so Windows may say it protected your PC. Choose **More info**, then **Run anyway**.
 - You need Windows 10 or 11 and [Claude Code](https://code.claude.com/docs/en/setup), signed in with your own account. If it is missing, the app shows how to get it.
 
@@ -21,6 +22,8 @@ This is an early version. The phone app has not been tried on many phones yet.
 
 ## What it does
 
+- Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
+- Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
 - A setup screen for new chats, which you can skip: the kind of job, skills and tools, and how hard to work. Save your choices as loadouts.
@@ -54,7 +57,7 @@ Commit your changes, then:
 npm run release 0.2.0 "What is new"
 ```
 
-It tests, builds and signs that version and puts it in the repo's releases, where **Check for updates** finds it. `src-tauri/updater.key` signs updates. Keep it safe and private: whoever has it can update everyone's app, and without it nobody's app accepts another update.
+It tests, builds and signs that version and puts it in the repo's releases, where every copy of the app finds it. `src-tauri/updater.key` signs updates. Keep it safe and private: whoever has it can update everyone's app, and without it nobody's app accepts another update.
 
 In a fork, make your own key with `npx tauri signer generate -w src-tauri/updater.key`, put its public half in `src-tauri/tauri.conf.json`, and change the repo's name there and in `scripts/release.mjs`.
 
@@ -67,6 +70,7 @@ In a fork, make your own key with `npx tauri signer generate -w src-tauri/update
 | `src-tauri/src/hub.rs` | Chats, running turns, queues, connected screens |
 | `src-tauri/src/providers/mod.rs` | The `Provider` trait, the events every provider sends, and the registry |
 | `src-tauri/src/providers/claude_cli.rs` | Runs `claude`, keeps its process warm, translates its output, Claude's own Remote Control |
+| `src-tauri/src/providers/claude_past.rs` | Finds the chats you already have with Claude Code, and reads their transcripts |
 | `src-tauri/src/remote.rs` | The server for phones: pairing, sign-in, what a phone may do |
 | `src-tauri/src/pace.rs`, `job.rs` | Pace: what Claude is told, and the processor and memory limits Windows enforces |
 | `src-tauri/prompts/` | The words Claude gets on top of its own instructions, for every chat and for each pace |

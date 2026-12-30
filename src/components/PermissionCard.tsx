@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fileName } from "../lib/conversation";
+import { folderName, projectFolder } from "../lib/conversation";
 import { findHelpers, tintFor } from "../lib/crew";
 import { answerPermission } from "../lib/store";
 import { describeTool } from "../lib/tools";
@@ -51,7 +51,7 @@ export function PermissionCard({ chat, request }: Props) {
       </div>
       <h2 className="mt-1.5 text-center text-xl font-bold tracking-[-0.015em]">{title}</h2>
       {helper && <p className="text-center font-semibold">Asked by the helper “{helper.name}”</p>}
-      <p className="mb-3 text-center text-[0.8125rem] text-muted">{request.reason ?? (chat.cwd ? `In ${fileName(chat.cwd)}, on your PC` : "On your PC")}</p>
+      <p className="mb-3 text-center text-[0.8125rem] text-muted">{request.reason ?? (projectFolder(chat.cwd) ? `In ${folderName(chat.cwd)}, on your PC` : "On your PC")}</p>
       {plan ? (
         <Markdown text={plan} className="compact max-h-[40vh] overflow-y-auto rounded-2xl bg-bg px-4 py-3.5" />
       ) : (

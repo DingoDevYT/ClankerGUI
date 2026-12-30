@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../lib/api";
-import { fileName } from "../lib/conversation";
+import { folderName } from "../lib/conversation";
 import { chatLook, tintFor } from "../lib/crew";
 import {
   chatCount,
@@ -110,7 +110,7 @@ function ChatChoice({ chat, checked, onChange }: { chat: ConversationMeta; check
       <Mascot form={look.form} size={40} tint={tintFor(chat.id)} still />
       <span className="min-w-0 flex-1 leading-snug">
         <span className="block truncate">{chat.title}</span>
-        <span className={`block truncate ${SMALL}`}>{look.text || (chat.cwd ? fileName(chat.cwd) : "No folder")}</span>
+        <span className={`block truncate ${SMALL}`}>{look.text || folderName(chat.cwd)}</span>
       </span>
       <input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} className="night-switch" />
     </label>

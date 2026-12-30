@@ -47,6 +47,11 @@ pub struct ChatSetup {
     pub cpu: Option<u32>,
 }
 
+/// Leaves the model or effort to Claude Code.
+pub fn usual() -> String {
+    "default".into()
+}
+
 /// Saved choices that start a chat in one tap.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Loadout {
@@ -54,6 +59,10 @@ pub struct Loadout {
     pub name: String,
     pub cwd: Option<String>,
     pub pace: String,
+    #[serde(default = "usual")]
+    pub model: String,
+    #[serde(default = "usual")]
+    pub effort: String,
     pub setup: ChatSetup,
 }
 

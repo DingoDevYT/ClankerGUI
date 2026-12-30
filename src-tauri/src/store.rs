@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::{
     pace::{DEFAULT_TOTAL_CPU, Paces},
-    setup::{ChatSetup, Loadout},
+    setup::{ChatSetup, Loadout, usual},
 };
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -19,6 +19,7 @@ pub struct Settings {
     pub default_cwd: Option<String>,
     pub provider: String,
     pub model: String,
+    pub effort: String,
     pub mode: String,
     pub pace: String,
     /// Make every chat controllable from the Claude app.
@@ -48,7 +49,8 @@ impl Default for Settings {
             claude_path: None,
             default_cwd: None,
             provider: "claude-cli".into(),
-            model: "default".into(),
+            model: usual(),
+            effort: usual(),
             mode: "manual".into(),
             pace: "balanced".into(),
             remote_control: false,
@@ -72,6 +74,8 @@ pub struct ConversationMeta {
     pub title: String,
     pub provider: String,
     pub model: String,
+    #[serde(default = "usual")]
+    pub effort: String,
     pub mode: String,
     pub pace: String,
     pub cwd: Option<String>,
@@ -88,6 +92,22 @@ pub struct Conversation {
     pub messages: Vec<Value>,
 }
 
+/// Where a chat came from that began in another app.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Origin {
+    /// What the other app calls it.
+    pub key: String,
+    pub chat: String,
+    pub session_id: String,
+    pub transcript: String,
+    /// Its title over there.
+    pub title: String,
+    /// Until it goes on here or is deleted, it follows what happens to it over there.
+    pub following: bool,
+    /// The state of the transcript when its messages were read.
+    pub read: Option<String>,
+}
+
 /// A paired phone.
 pub struct Device {
     pub id: String,
@@ -97,7 +117,7 @@ pub struct Device {
     pub last_seen_at: Option<i64>,
 }
 
-const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup";
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort";
 
 fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
     Ok(ConversationMeta {
@@ -112,6 +132,7 @@ fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
         updated_at: row.get(8)?,
         // One that cannot be read asks about everything, rather than leaving the chat without limits.
         setup: row.get::<_, Option<String>>(9)?.map(|json| serde_json::from_str(&json).unwrap_or_default()),
+        effort: row.get(10)?,
     })
 }
 
@@ -140,7 +161,8 @@ impl Store {
                  session_id TEXT,
                  updated_at INTEGER NOT NULL,
                  messages TEXT NOT NULL,
-                 setup TEXT
+                 setup TEXT,
+                 effort TEXT NOT NULL DEFAULT 'default'
              );
              CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
@@ -150,6 +172,15 @@ impl Store {
                  token_hash BLOB NOT NULL,
                  paired_at INTEGER NOT NULL,
                  last_seen_at INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS origins (
+                 key TEXT PRIMARY KEY,
+                 chat TEXT NOT NULL UNIQUE,
+                 session_id TEXT NOT NULL,
+                 transcript TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 following INTEGER NOT NULL,
+                 read TEXT
              );",
         )
         .map_err(text)?;
@@ -160,6 +191,10 @@ impl Store {
         }
         if db.prepare("SELECT setup FROM conversations").is_err() {
             db.execute_batch("ALTER TABLE conversations ADD COLUMN setup TEXT").map_err(text)?;
+        }
+        if db.prepare("SELECT effort FROM conversations").is_err() {
+            db.execute_batch("ALTER TABLE conversations ADD COLUMN effort TEXT NOT NULL DEFAULT 'default'")
+                .map_err(text)?;
         }
         Ok(Self(Mutex::new(db)))
     }
@@ -187,7 +222,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
                 [id],
-                |row| Ok((read_meta(row)?, row.get(10)?)),
+                |row| Ok((read_meta(row)?, row.get(11)?)),
             )
             .optional()
             .map_err(text)?;
@@ -214,7 +249,7 @@ impl Store {
         self.run(
             &format!(
                 "INSERT OR REPLACE INTO conversations ({META}, messages)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
             ),
             params![
                 m.id,
@@ -227,9 +262,76 @@ impl Store {
                 m.session_id,
                 m.updated_at,
                 m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
+                m.effort,
                 serde_json::to_string(&conversation.messages).map_err(text)?
             ],
         )
+    }
+
+    /// Saves everything but the messages, which can be long.
+    pub fn save_meta(&self, m: &ConversationMeta) -> Result<(), String> {
+        self.run(
+            "UPDATE conversations SET title = ?2, provider = ?3, model = ?4, mode = ?5, pace = ?6, cwd = ?7,
+                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11 WHERE id = ?1",
+            params![
+                m.id,
+                m.title,
+                m.provider,
+                m.model,
+                m.mode,
+                m.pace,
+                m.cwd,
+                m.session_id,
+                m.updated_at,
+                m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
+                m.effort,
+            ],
+        )
+    }
+
+    pub fn save_messages(&self, id: &str, messages: &[Value]) -> Result<(), String> {
+        let messages = serde_json::to_string(messages).map_err(text)?;
+        self.run("UPDATE conversations SET messages = ?2 WHERE id = ?1", params![id, messages])
+    }
+
+    pub fn origins(&self) -> Result<Vec<Origin>, String> {
+        let db = self.0.lock().unwrap();
+        let mut query = db
+            .prepare("SELECT key, chat, session_id, transcript, title, following, read FROM origins")
+            .map_err(text)?;
+        let rows = query.query_map([], |row| {
+            Ok(Origin {
+                key: row.get(0)?,
+                chat: row.get(1)?,
+                session_id: row.get(2)?,
+                transcript: row.get(3)?,
+                title: row.get(4)?,
+                following: row.get(5)?,
+                read: row.get(6)?,
+            })
+        });
+        rows.map_err(text)?.collect::<Result<_, _>>().map_err(text)
+    }
+
+    pub fn origin(&self, chat: &str) -> Result<Option<Origin>, String> {
+        Ok(self.origins()?.into_iter().find(|origin| origin.chat == chat))
+    }
+
+    pub fn save_origin(&self, origin: &Origin) -> Result<(), String> {
+        let Origin { key, chat, session_id, transcript, title, following, read } = origin;
+        self.run(
+            "INSERT OR REPLACE INTO origins VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![key, chat, session_id, transcript, title, following, read],
+        )
+    }
+
+    /// From here on the chat is ClankerGUI's own. What stays keeps it from being brought in again.
+    pub fn stop_following(&self, chat: &str) -> Result<(), String> {
+        self.run("UPDATE origins SET following = 0 WHERE chat = ?1", [chat])
+    }
+
+    pub fn forget_origin(&self, chat: &str) -> Result<(), String> {
+        self.run("DELETE FROM origins WHERE chat = ?1", [chat])
     }
 
     fn run(&self, sql: &str, values: impl rusqlite::Params) -> Result<(), String> {
@@ -325,6 +427,7 @@ mod tests {
                 title: "First".into(),
                 provider: "claude-cli".into(),
                 model: "default".into(),
+                effort: "high".into(),
                 mode: "manual".into(),
                 pace: "quiet".into(),
                 cwd: Some("C:\\work".into()),
@@ -356,7 +459,7 @@ mod tests {
         )
         .unwrap();
         let mut chat = Store::init(db).unwrap().get("a").unwrap();
-        assert_eq!((chat.meta.pace.as_str(), chat.meta.updated_at), ("balanced", 1));
+        assert_eq!((chat.meta.pace.as_str(), chat.meta.effort.as_str(), chat.meta.updated_at), ("balanced", "default", 1));
         chat.meta.pace = "quiet".into();
         let store = Store::open(Path::new(":memory:")).unwrap();
         store.save(&chat).unwrap();

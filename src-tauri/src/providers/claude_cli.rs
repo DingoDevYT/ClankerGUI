@@ -26,8 +26,8 @@ use tokio::{
 };
 
 use super::{
-    Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Outside, PermissionReply,
-    Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, TurnControl, TurnRequest, TurnSummary,
+    Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Outside, PermissionReply,
+    Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, TurnControl, TurnRequest, TurnSummary,
 };
 use crate::{
     images,
@@ -51,6 +51,13 @@ const OPENING_LIMIT: Duration = Duration::from_secs(8);
 const CONNECTORS_DELAY: Duration = Duration::from_secs(1);
 const BYPASS: &str = "bypassPermissions";
 const MAX_OUTPUT: usize = 20_000;
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// Models an older Claude Code runs by their full name, but does not list because they came later.
+/// shortcut: a fixed list, add to it when a new model comes out before people have updated Claude Code
+const NEWER: [(&str, &str, &str); 2] = [
+    ("claude-opus-5-6", "Opus 5.6", "For complex work and everyday tasks"),
+    ("claude-sonnet-5-6", "Sonnet 5.6", "Most efficient for simpler tasks"),
+];
 pub const NOT_FOUND: &str = "The claude command was not found. Install Claude Code, or set its location in Settings.";
 
 #[derive(Clone)]
@@ -58,6 +65,7 @@ struct Launch {
     exe: PathBuf,
     cwd: PathBuf,
     model: String,
+    effort: String,
     mode: String,
     pace: String,
     limits: Limits,
@@ -244,8 +252,9 @@ fn instructions_file(text: &str) -> io::Result<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn start_chat(launch: Launch, conversation_id: &str, session_id: Option<&str>) -> Result<Session, String> {
+fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
     let (model, mode, rules) = (launch.model.clone(), launch.mode.clone(), launch.rules.clone());
+    let effort = launch.effort.clone();
     let instructions = instructions_file(&launch.instructions)
         .map_err(|e| format!("Could not pass on your house rules: {e}"))?;
     let mut args = vec![
@@ -264,12 +273,17 @@ fn start_chat(launch: Launch, conversation_id: &str, session_id: Option<&str>) -
     if model != "default" {
         args.extend(["--model", &model]);
     }
-    if let Some(id) = session_id {
-        args.extend(["--resume", id]);
+    if effort != "default" {
+        args.extend(["--effort", &effort]);
+    }
+    match resume {
+        Some(Resume::Own(id)) => args.extend(["--resume", id]),
+        Some(Resume::Copy(transcript)) => args.extend(["--resume", transcript, "--fork-session"]),
+        None => {}
     }
     let mut session = start(launch, &args)?;
     // A resumed chat keeps the system prompt of its first message, whatever is passed here.
-    session.told = session_id.is_none().then(|| session.launch.instructions.clone());
+    session.told = resume.is_none().then(|| session.launch.instructions.clone());
     pace::track(conversation_id, &session.launch.pace, session.launch.own_cpu, &session.job);
     session.id = conversation_id.into();
     Ok(session)
@@ -438,7 +452,7 @@ struct PendingPermission {
 
 /// Turns the CLI's stream-json messages into `ProviderEvent`s.
 #[derive(Default)]
-struct Translator {
+pub struct Translator {
     streamed: HashSet<String>,
     /// Sub-agents still at work, by task id.
     helpers: HashSet<String>,
@@ -451,7 +465,7 @@ fn cli_mode(mode: &str) -> &str {
     if mode == "manual" { "default" } else { mode }
 }
 
-fn mode_id(cli_mode: &str) -> String {
+pub fn mode_id(cli_mode: &str) -> String {
     if cli_mode == "default" { "manual" } else { cli_mode }.to_string()
 }
 
@@ -650,7 +664,7 @@ impl Translator {
         }
     }
 
-    fn assistant(&mut self, message: &Value) -> Vec<ProviderEvent> {
+    pub fn assistant(&mut self, message: &Value) -> Vec<ProviderEvent> {
         // API errors are repeated in the final result, which reports them.
         if message["error"].is_string() {
             return vec![];
@@ -685,7 +699,7 @@ impl Translator {
         events
     }
 
-    fn tool_results(&mut self, message: &Value) -> Vec<ProviderEvent> {
+    pub fn tool_results(&mut self, message: &Value) -> Vec<ProviderEvent> {
         message["message"]["content"]
             .as_array()
             .into_iter()
@@ -769,8 +783,11 @@ impl Sessions {
         let model_changed = old.model != launch.model;
         // Bypass has to be chosen when the process starts, so it always gets a fresh one.
         let bypass_changed = mode_changed && (old.mode == BYPASS || launch.mode == BYPASS);
+        let effort_changed = old.effort != launch.effort;
+        // A running process can be given an effort, but not go back to the one it would have picked.
+        let effort_dropped = effort_changed && launch.effort == "default";
         let start_changed = old.exe != launch.exe || old.cwd != launch.cwd || old.rules != launch.rules;
-        if start_changed || bypass_changed || !session.is_alive() {
+        if start_changed || bypass_changed || effort_dropped || !session.is_alive() {
             return None;
         }
         if mode_changed {
@@ -781,14 +798,18 @@ impl Sessions {
             let model = (launch.model != "default").then_some(&launch.model);
             session.control("model", json!({ "subtype": "set_model", "model": model })).await.ok()?;
         }
+        if effort_changed {
+            let settings = json!({ "effortLevel": launch.effort });
+            session.control("effort", json!({ "subtype": "apply_flag_settings", "settings": settings })).await.ok()?;
+        }
         session.job.limit(launch.limits).ok()?;
         pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.job);
         session.launch = launch.clone();
         Some(session)
     }
 
-    async fn start(&self, launch: Launch, conversation_id: &str, session_id: Option<&str>) -> Result<Session, String> {
-        let mut session = start_chat(launch, conversation_id, session_id)?;
+    async fn start(&self, launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
+        let mut session = start_chat(launch, conversation_id, resume)?;
         if let Some(outside) = self.outside.get() {
             session.links = outside.link.clone();
         }
@@ -882,7 +903,7 @@ impl Sessions {
         self: &Arc<Self>,
         launch: Launch,
         request: &TurnRequest,
-        session_id: Option<&str>,
+        resume: Option<&Resume>,
         shared: bool,
         events: &EventSink,
         control: &mut TurnControl,
@@ -891,16 +912,16 @@ impl Sessions {
         let fresh = idle.is_none();
         let mut session = match idle {
             Some(session) => session,
-            None => self.start(launch, &request.conversation_id, session_id).await?,
+            None => self.start(launch, &request.conversation_id, resume).await?,
         };
         session.share(shared.then_some(&request.title)).await?;
-        let prompt = match session_id {
+        let prompt = match resume {
             Some(_) => request.prompt.clone(),
             None => prompt_with_history(&request.prompt, &request.history),
         };
         let instructions = Some(session.launch.instructions.clone());
         let note = instructions.as_deref().filter(|_| session.told != instructions).map(pace::note);
-        let setup = request.setup.as_ref().filter(|_| session_id.is_none());
+        let setup = request.setup.as_ref().filter(|_| resume.is_none());
         let brief = setup.and_then(|setup| setup.brief(&request.prompt));
         session
             .send(json!({
@@ -1027,6 +1048,7 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
         exe: find_claude(settings).ok_or(NOT_FOUND)?,
         cwd: request.cwd.clone(),
         model: request.model.clone(),
+        effort: request.effort.clone(),
         mode: request.mode.clone(),
         pace: request.pace.clone(),
         limits: pace::limits(settings, &request.pace, own_cpu),
@@ -1034,6 +1056,38 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
         instructions: pace::instructions(settings, &request.pace),
         rules: setup::flags(setup, servers),
     })
+}
+
+/// The models Claude Code lists, with any it is too old to know after the default.
+fn models(listed: &Value) -> Vec<Model> {
+    let texts = |list: &Value| list.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+    let mut models: Vec<Model> = listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = model["value"].as_str()?;
+            let description = model["description"].as_str().unwrap_or_default();
+            Some(Model {
+                choice: Choice::new(id, model["displayName"].as_str()?, description),
+                full: model["resolvedModel"].as_str().unwrap_or(id).into(),
+                efforts: texts(&model["supportedEffortLevels"]),
+                older: model["overflow"] == true,
+            })
+        })
+        .collect();
+    let unknown = NEWER.iter().filter(|(id, ..)| models.iter().all(|m| m.choice.id != *id && m.full != *id));
+    let newer: Vec<Model> = unknown
+        .map(|(id, name, description)| Model {
+            choice: Choice::new(id, name, description),
+            full: id.to_string(),
+            efforts: EFFORTS.map(String::from).into(),
+            older: false,
+        })
+        .collect();
+    let after_default = models.iter().take_while(|m| m.choice.id == "default").count();
+    models.splice(after_default..after_default, newer);
+    models
 }
 
 impl ClaudeCliProvider {
@@ -1091,6 +1145,7 @@ impl Provider for ClaudeCliProvider {
             exe: find_claude(settings).ok_or(NOT_FOUND)?,
             cwd: cwd.to_path_buf(),
             model: String::new(),
+            effort: String::new(),
             mode: String::new(),
             pace: String::new(),
             limits: pace::limits(settings, &settings.pace, None),
@@ -1133,7 +1188,7 @@ impl Provider for ClaudeCliProvider {
                 .collect()
         };
         Ok(Catalog {
-            models: choices("models", "value", "displayName"),
+            models: models(&answer["models"]),
             commands: choices("commands", "name", "name"),
             tools,
         })
@@ -1149,14 +1204,14 @@ impl Provider for ClaudeCliProvider {
         let sessions = &self.0;
         let id = &request.conversation_id;
         let shared = sessions.is_shared(id, settings);
-        let session_id = request.session_id.as_deref();
+        let resume = request.resume.as_ref();
         sessions.busy.lock().unwrap().insert(id.clone());
         let work = async {
             let launch = launch(settings, &request, &self.servers(settings, &request).await?)?;
-            let result = sessions.turn(launch.clone(), &request, session_id, shared, &events, &mut control).await;
+            let result = sessions.turn(launch.clone(), &request, resume, shared, &events, &mut control).await;
             match result {
                 // The CLI deletes old transcripts after a while; carry on from our own copy.
-                Err(error) if session_id.is_some() && error.contains("No conversation found") => {
+                Err(error) if resume.is_some() && error.contains("No conversation found") => {
                     sessions.turn(launch, &request, None, shared, &events, &mut control).await
                 }
                 result => result,
@@ -1197,7 +1252,7 @@ impl Provider for ClaudeCliProvider {
         let mut session = match sessions.take_idle(id, &launch).await {
             Some(session) => session,
             None if !enabled => return Ok(None),
-            None => sessions.start(launch, id, request.session_id.as_deref()).await?,
+            None => sessions.start(launch, id, request.resume.as_ref()).await?,
         };
         session.share(enabled.then_some(&request.title)).await?;
         let until = Instant::now() + REMOTE_LIMIT;

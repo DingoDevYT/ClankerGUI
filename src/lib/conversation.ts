@@ -72,9 +72,14 @@ export const fileName = (path: string) => path.split(/[\\/]/).filter(Boolean).po
 /** The folder that holds all the owner's styles, if this path is one of them. */
 export const stylesFolder = (path: string | null) => /^.*\\com\.clankergui\.[^\\]+\\styles(?=\\)/i.exec(path ?? "")?.[0];
 
+/** The folder a chat was given. The Claude app makes a throwaway one for each chat that has none. */
+export const projectFolder = (cwd: string | null) => (cwd && !/\\Claude\\scratch-workspaces\\/i.test(cwd) ? cwd : null);
+
+export const folderName = (cwd: string | null) => (projectFolder(cwd) ? fileName(cwd!) : "No folder");
+
 /** Where the latest chats worked, newest first. */
 export const recentFolders = (chats: { cwd: string | null }[]) =>
-  [...new Set(chats.flatMap((c) => (stylesFolder(c.cwd) ? [] : (c.cwd ?? []))))].slice(0, 8);
+  [...new Set(chats.flatMap((c) => (stylesFolder(c.cwd) ? [] : (projectFolder(c.cwd) ?? []))))].slice(0, 8);
 
 export const isImage = (path: string) => /\.(png|jpe?g|gif|webp)$/i.test(path);
 
