@@ -16,6 +16,20 @@ async function shrink(file: Blob) {
   return sharp.size <= MAX_BYTES ? sharp : canvas.convertToBlob({ type: "image/jpeg", quality: 0.88 });
 }
 
+const FACE = 128;
+
+/** The middle of a picture as a small square, in an address of its own. */
+export async function squarePicture(file: Blob) {
+  const bitmap = await createImageBitmap(file).catch(() => Promise.reject("That is not a picture this app can read."));
+  const side = Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = FACE;
+  const brush = canvas.getContext("2d")!;
+  brush.imageSmoothingQuality = "high";
+  brush.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, FACE, FACE);
+  return canvas.toDataURL("image/webp", 0.9);
+}
+
 /** Saves pictures from this device on the PC, and returns where they went. */
 export const savePictures = (files: Iterable<File>) =>
   Promise.all(

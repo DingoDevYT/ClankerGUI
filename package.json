@@ -1,13 +1,14 @@
 {
   "name": "clankergui",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "test": "node --test \"src/**/*.test.ts\"",
     "tauri": "tauri",
+    "docs": "node scripts/docs.mjs",
     "release": "node scripts/release.mjs"
   },
   "dependencies": {

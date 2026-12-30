@@ -32,6 +32,7 @@ impl Provider for PlannedProvider {
             id: self.id,
             name: self.name,
             available: false,
+            cloud: false,
             modes: vec![],
         }
     }

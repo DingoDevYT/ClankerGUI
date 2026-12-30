@@ -30,6 +30,9 @@ pub struct Account {
     pub id: String,
     /// What the owner calls it.
     pub name: String,
+    /// A small picture of it, as a `data:` address.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 #[derive(Serialize, Default, Debug, PartialEq)]
@@ -62,9 +65,14 @@ pub fn use_sign_in(command: &mut Command, folder: Option<&Path>) {
     }
 }
 
+/// The account whose sign-in is in this folder.
+pub fn owner(folder: Option<&Path>) -> String {
+    folder.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or(OWN.into())
+}
+
 /// For questions about the account itself. What Claude Code notes down about its owner goes in a
 /// folder of its own too, or it would replace what it knows about the other one.
-fn about(mut command: Command, id: &str) -> Command {
+pub fn about(mut command: Command, id: &str) -> Command {
     let folder = folder(id);
     use_sign_in(&mut command, folder.as_deref());
     if let Some(folder) = folder {
@@ -156,7 +164,7 @@ mod tests {
         let known = status(&exe, "work").await.unwrap();
         assert_eq!((known.signed_in, known.email.as_deref()), (true, Some("about")));
         assert!(!status(&exe, "other").await.unwrap().signed_in, "accounts are kept apart");
-        assert_eq!(folder(OWN), None);
+        assert_eq!((folder(OWN), owner(None), owner(folder("work").as_deref())), (None, OWN.into(), "work".into()));
         remove(&exe, "work").await.unwrap();
         assert!(!folder("work").unwrap().exists());
         fs::remove_dir_all(home).unwrap();

@@ -26,7 +26,7 @@ import {
   useNight,
   windowName,
 } from "../lib/overnight";
-import { useApp } from "../lib/store";
+import { inCloud, useApp } from "../lib/store";
 import type { ConversationMeta, OvernightState, PaceId, UsageWindow } from "../lib/types";
 import { Mascot } from "./Mascot";
 import { greeting, MorningReport, ReportsMenu } from "./MorningReport";
@@ -120,8 +120,8 @@ function ChatChoice({ chat, checked, onChange }: { chat: ConversationMeta; check
 function ChatPicker({ picked, onChange }: { picked: Set<string>; onChange: (picked: Set<string>) => void }) {
   const chats = useApp((s) => s.chats);
   const [all, setAll] = useState(false);
-  // Sorted once, so rows do not move about under the finger.
-  const sorted = useMemo(() => [...chats].sort((a, b) => Number(picked.has(b.id)) - Number(picked.has(a.id))), [chats]);
+  // Sorted once, so rows do not move about under the finger. The cloud works at night by itself.
+  const sorted = useMemo(() => chats.filter((chat) => !inCloud(useApp.getState(), chat)).sort((a, b) => Number(picked.has(b.id)) - Number(picked.has(a.id))), [chats]);
   const shown = all ? sorted : sorted.slice(0, Math.max(SHOWN, picked.size));
   const toggle = (id: string, on: boolean) => onChange(new Set(on ? [...picked, id] : [...picked].filter((other) => other !== id)));
   return (
@@ -140,7 +140,10 @@ function ChatPicker({ picked, onChange }: { picked: Set<string>; onChange: (pick
 
 /** Everything to settle before going to bed. */
 function PlanCards({ onProblem }: { onProblem: (problem: string) => void }) {
-  const [picked, setPicked] = useState(() => new Set(Object.keys(useApp.getState().runs)));
+  const [picked, setPicked] = useState(() => {
+    const s = useApp.getState();
+    return new Set(s.chats.filter((chat) => s.runs[chat.id] && !inCloud(s, chat)).map((chat) => chat.id));
+  });
   const [habits, setHabits] = useState(readHabits);
   const [chosen, setChosen] = useState<number | null>(null);
   const [note, setNote] = useState("");

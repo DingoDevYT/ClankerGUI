@@ -1,5 +1,5 @@
 import { Check, Copy, type LucideIcon } from "lucide-react";
-import { type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type ButtonHTMLAttributes, isValidElement, type KeyboardEvent, type ReactElement, type ReactNode, useId, useState } from "react";
 import { copyText } from "../lib/platform";
 
 const ICON = { strokeWidth: 1.75, "aria-hidden": true } as const;
@@ -117,7 +117,8 @@ export function Menu({ trigger, label, triggerClass = "", place = "top span-righ
 }
 
 interface MenuItemProps {
-  icon?: LucideIcon;
+  /** An icon, or a picture that is drawn already. */
+  icon?: LucideIcon | ReactElement;
   name: string;
   description?: string;
   checked?: boolean;
@@ -139,7 +140,7 @@ export function MenuItem({ icon, name, description, checked, danger, disabled, o
       }}
       className={`flex w-full items-start gap-2.5 rounded-xl px-2.5 py-1.5 text-left outline-none hover:bg-hover focus-visible:bg-hover disabled:opacity-50 ${danger ? "text-danger" : ""}`}
     >
-      {icon && <Icon of={icon} size={15} className={`mt-0.5 ${danger ? "" : "text-muted"}`} />}
+      {isValidElement(icon) ? icon : icon && <Icon of={icon as LucideIcon} size={15} className={`mt-0.5 ${danger ? "" : "text-muted"}`} />}
       <span className="min-w-0 flex-1">
         <span className="block truncate">{name}</span>
         {description && <span className="block text-xs text-faint">{description}</span>}

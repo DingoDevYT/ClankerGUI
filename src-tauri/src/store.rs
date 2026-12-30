@@ -41,6 +41,8 @@ pub struct Settings {
     /// Accounts besides the one Claude Code is signed in to by itself, and what that one is called.
     pub accounts: Vec<Account>,
     pub own_account: String,
+    /// A small picture of it, as a `data:` address.
+    pub own_picture: Option<String>,
     /// The account chats work as that have none of their own.
     pub account: String,
     /// How the plan's usage shows in the sidebar, and which window of it; None goes by the style,
@@ -76,6 +78,7 @@ impl Default for Settings {
             recent_skills: vec![],
             accounts: vec![],
             own_account: String::new(),
+            own_picture: None,
             account: OWN.into(),
             usage_look: None,
             usage_window: None,

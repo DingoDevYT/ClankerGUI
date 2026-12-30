@@ -1,13 +1,15 @@
-import { ChevronsUpDown, Plus, UserRound } from "lucide-react";
+import { Camera, ChevronsUpDown, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
-import { accountName, accountsOf, OWN } from "../lib/accounts";
+import { accountName, accountsOf, changeAccount, OWN } from "../lib/accounts";
 import { fuller, windowName } from "../lib/overnight";
+import { squarePicture } from "../lib/pictures";
 import { changeSettings, readUsage, useApp } from "../lib/store";
-import type { AccountStatus, UsageWindow } from "../lib/types";
+import type { Account, AccountStatus, UsageWindow } from "../lib/types";
+import { Avatar } from "./Avatar";
 import { Button, Icon, Menu, MenuItem, MenuLabel } from "./ui";
 
-const MOVING = "Chats move over with their next message. What they left running in the background ends then.";
+const MOVING = "Chats move over with their next message. Nothing stops: whatever is running finishes on the account it started with.";
 
 function usedText(usage?: UsageWindow[]) {
   const most = usage && fuller(usage);
@@ -23,10 +25,19 @@ export function AccountMenu() {
   const provider = useApp((s) => s.providers.find((p) => p.id === s.settings.provider)?.name);
   const usage = useApp((s) => s.usage);
   const remote = useApp((s) => s.remote);
-  const { accounts, account } = settings;
+  const { accounts, account, ownAccount, ownPicture } = settings;
   const several = accounts.length > 0;
-  const dot = <span className={`size-1.5 shrink-0 rounded-full ${ready ? "bg-ok" : ready === false ? "bg-danger" : "bg-faint"}`} />;
-  const name = <span className="truncate">{several ? accountName(settings, account) : provider}</span>;
+  const known = several || !!ownAccount || !!ownPicture;
+  const light = `shrink-0 rounded-full ${ready ? "bg-ok" : ready === false ? "bg-danger" : "bg-faint"}`;
+  const dot = known ? (
+    <span className="relative shrink-0">
+      <Avatar account={account} size={24} />
+      <span className={`absolute -right-0.5 -bottom-0.5 size-2.5 border-2 border-sidebar ${light}`} />
+    </span>
+  ) : (
+    <span className={`size-1.5 ${light}`} />
+  );
+  const name = <span className={`truncate ${known ? "font-semibold text-fg" : ""}`}>{known ? accountName(settings, account) : provider}</span>;
   // A phone can change accounts, but only the PC can add one.
   if (remote && !several) {
     return (
@@ -40,7 +51,7 @@ export function AccountMenu() {
     <div data-part="account" className="flex min-w-0 flex-1">
       <Menu
         label={several ? "Change account" : (message ?? version ?? "Claude account")}
-        triggerClass="touch-small relative flex h-9 min-w-0 max-w-full items-center gap-2 rounded-lg px-2.5 text-muted hover:bg-hover hover:text-fg"
+        triggerClass={`touch-small relative flex h-9 min-w-0 max-w-full items-center gap-2 rounded-lg pr-2.5 text-muted hover:bg-hover hover:text-fg ${known ? "pl-1.5" : "pl-2.5"}`}
         trigger={
           <>
             {dot}
@@ -69,7 +80,7 @@ function Choices({ usage }: { usage: Record<string, UsageWindow[]> }) {
     <>
       <MenuLabel>Work as</MenuLabel>
       {all.map(({ id, name }) => (
-        <MenuItem key={id} icon={UserRound} name={name} description={usedText(usage[id])} checked={id === settings.account} onSelect={() => changeSettings({ account: id })} />
+        <MenuItem key={id} icon={<Avatar account={id} size={30} />} name={name} description={usedText(usage[id])} checked={id === settings.account} onSelect={() => changeSettings({ account: id })} />
       ))}
       <p className="px-2.5 pt-1 pb-2 text-xs text-faint">{MOVING}</p>
     </>
@@ -79,41 +90,61 @@ function Choices({ usage }: { usage: Record<string, UsageWindow[]> }) {
 const planText = (plan: string) => plan.replaceAll("_", " ").replace(/^./, (first) => first.toUpperCase());
 
 interface CardProps {
-  id: string;
-  name: string;
+  account: Account;
   /** Undefined while Claude is still being asked. */
   status?: AccountStatus;
   busy: boolean;
   onSignIn: () => void;
   onRemove: () => void;
+  onProblem: (problem: unknown) => void;
 }
 
-function Card({ id, name, status, busy, onSignIn, onRemove }: CardProps) {
+function Card({ account: { id, name, picture }, status, busy, onSignIn, onRemove, onProblem }: CardProps) {
   const settings = useApp((s) => s.settings);
   const [removing, setRemoving] = useState(false);
-  const rename = (to: string) => {
-    if (!to || to === name) return;
-    changeSettings(id === OWN ? { ownAccount: to } : { accounts: settings.accounts.map((a) => (a.id === id ? { ...a, name: to } : a)) });
-  };
+  const change = (to: Partial<Omit<Account, "id">>) => changeSettings(changeAccount(useApp.getState().settings, id, to));
+  const rename = (to: string) => to && to !== name && change({ name: to });
+  const pick = (file?: File) => file && squarePicture(file).then((picture) => change({ picture }), onProblem);
   const who = status?.signedIn && [status.email, status.organization !== status.email && status.organization, status.plan && planText(status.plan)].filter(Boolean).join(" · ");
   return (
     <li className="rounded-2xl bg-surface p-3">
-      <div className="flex items-center gap-2">
-        <input
-          key={name}
-          defaultValue={name}
-          aria-label="What you call this account"
-          maxLength={40}
-          onBlur={(e) => rename(e.target.value.trim())}
-          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          className="h-9 min-w-0 flex-1 rounded-lg bg-transparent px-2 text-base font-semibold outline-none hover:bg-hover focus:bg-bg focus:ring-2 focus:ring-accent"
-        />
-        {settings.account === id && settings.accounts.length > 0 && <span className="shrink-0 pr-2 text-[0.8125rem] font-semibold text-accent-text">In use</span>}
+      <div className="flex items-center gap-3">
+        <label title={`Choose a picture for ${name}`} className="group relative cursor-pointer rounded-full focus-within:ring-2 focus-within:ring-accent">
+          <Avatar account={id} size={52} />
+          <span className="absolute inset-0 grid place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+            <Icon of={Camera} size={19} />
+          </span>
+          <input
+            type="file"
+            accept="image/*"
+            aria-label={`Choose a picture for ${name}`}
+            className="sr-only"
+            onChange={(e) => {
+              pick(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </label>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center">
+            <input
+              key={name}
+              defaultValue={name}
+              aria-label="What you call this account"
+              maxLength={40}
+              onBlur={(e) => rename(e.target.value.trim())}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              className="h-9 min-w-0 flex-1 rounded-lg bg-transparent px-2 text-base font-semibold outline-none hover:bg-hover focus:bg-bg focus:ring-2 focus:ring-accent"
+            />
+            {settings.account === id && settings.accounts.length > 0 && <span className="shrink-0 pr-2 text-[0.8125rem] font-semibold text-accent-text">In use</span>}
+          </div>
+          <p className="px-2 text-[0.8125rem] wrap-anywhere text-muted">{busy ? "Finish signing in, in the window that opened and in your browser." : !status ? "Checking…" : status.signedIn ? who || "Signed in" : "Not signed in"}</p>
+        </div>
       </div>
-      <p className="px-2 text-[0.8125rem] wrap-anywhere text-muted">{busy ? "Finish signing in, in the window that opened and in your browser." : !status ? "Checking…" : status.signedIn ? who || "Signed in" : "Not signed in"}</p>
-      <div className="mt-2 flex flex-wrap gap-2 px-1">
+      <div className="mt-2 flex flex-wrap gap-2 pl-16 empty:hidden">
         {status && !status.signedIn && <Button kind="solid" disabled={busy} onClick={onSignIn}>{busy ? "Waiting…" : "Sign in"}</Button>}
         {status?.signedIn && settings.account !== id && <Button onClick={() => changeSettings({ account: id })}>Use this one</Button>}
+        {picture && <Button kind="quiet" onClick={() => change({ picture: null })}>Remove picture</Button>}
         {id !== OWN &&
           (removing ? (
             <>
@@ -153,11 +184,11 @@ export function Accounts() {
   return (
     <>
       <p className="text-muted">
-        Sign in to more than one Claude account and change between them with one click, at the bottom of the sidebar. {MOVING} In a chat's session settings you can keep it on one account.
+        Sign in to more than one Claude account and change between them with one click, at the bottom of the sidebar. Give each a name and a picture to tell them apart. {MOVING} In a chat's session settings you can keep it on one account.
       </p>
       <ul className="flex flex-col gap-2.5">
-        {accountsOf(settings).map(({ id, name }) => (
-          <Card key={id} id={id} name={name} status={known[id]} busy={busy === id} onSignIn={() => signIn(id)} onRemove={() => remove(id)} />
+        {accountsOf(settings).map((account) => (
+          <Card key={account.id} account={account} status={known[account.id]} busy={busy === account.id} onSignIn={() => signIn(account.id)} onRemove={() => remove(account.id)} onProblem={fail} />
         ))}
       </ul>
       {problem && <p role="alert" className="text-danger">{problem}</p>}

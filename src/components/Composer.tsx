@@ -4,11 +4,13 @@ import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
 import { addFiles } from "../lib/paste";
 import {
   activeCatalog,
+  activeChat,
   activeDraft,
   activeQueue,
   activeRun,
   attach,
   editDraft,
+  inCloud,
   removeQueued,
   sendNow,
   stop,
@@ -18,6 +20,7 @@ import {
 import type { Choice } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { Attachment } from "./Attachment";
+import { CloudPlace } from "./Cloud";
 import { FolderPicker, ModelPicker, ModePicker, PacePicker } from "./Pickers";
 import { StyleSlot } from "./StyleSlot";
 import { Icon, IconButton, Menu, MenuItem } from "./ui";
@@ -46,6 +49,8 @@ export function Composer({ placeholder }: { placeholder: string }) {
   const running = useApp((s) => !!activeRun(s));
   const remote = useApp((s) => s.remote);
   const activeId = useApp((s) => s.activeId);
+  const chat = useApp(activeChat);
+  const cloud = useApp((s) => inCloud(s, activeChat(s)));
   const commands = useApp((s) => activeCatalog(s)?.commands ?? NO_COMMANDS);
   const [selected, setSelected] = useState(0);
   const [dismissed, setDismissed] = useState("");
@@ -99,8 +104,8 @@ export function Composer({ placeholder }: { placeholder: string }) {
 
   const hasContent = !!draft.text.trim() || draft.attachments.length > 0;
   const pill = useLayout("box") === "pill";
-  const modelHere = useLayout("modelPicker") === "box";
-  const choices = (
+  const modelHere = useLayout("modelPicker") === "box" && !cloud;
+  const choices = cloud ? <CloudPlace chat={chat!} /> : (
     <>
       <FolderPicker />
       <ModePicker />
@@ -151,7 +156,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
                       Send now
                     </button>
                   )}
-                  <IconButton icon={X} label="Remove from queue" onClick={() => removeQueued(item.id)} />
+                  <IconButton icon={X} label="Take it back to the message box" onClick={() => removeQueued(item.id).then(() => input.current?.focus())} />
                 </>
               )}
             </li>
@@ -180,7 +185,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
           className="block field-sizing-content max-h-[40vh] w-full resize-none bg-transparent px-5 pt-4 pb-2 text-base leading-6 outline-none"
         />
         <div data-part="message-tools" className="flex items-center gap-0.5 px-2.5 pb-2.5">
-          {remote ? (
+          {cloud ? null : remote ? (
             <label title="Add photos" className="grid size-8 shrink-0 place-items-center rounded-lg text-muted">
               <Icon of={Plus} />
               <input
@@ -209,8 +214,8 @@ export function Composer({ placeholder }: { placeholder: string }) {
             <button
               type="button"
               data-part="stop"
-              aria-label="Stop"
-              title="Stop"
+              aria-label={cloud ? "Stop following" : "Stop"}
+              title={cloud ? "Stop following. Claude goes on in the cloud." : "Stop"}
               onClick={stop}
               className="ml-1 grid size-10 shrink-0 place-items-center rounded-[0.875rem] bg-fg text-bg transition-opacity hover:opacity-90"
             >

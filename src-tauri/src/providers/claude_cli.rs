@@ -133,7 +133,7 @@ impl Drop for Session {
         self.kept.end();
         if !self.background.is_empty() {
             let schedules = mem::take(&mut self.background.schedules);
-            (self.beside)(&self.id, Background { jobs: vec![], schedules, asleep: true });
+            (self.beside)(&self.id, Background { schedules, asleep: true, ..Default::default() });
         }
     }
 }
@@ -237,6 +237,7 @@ async fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
     let usual = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"];
     let args = usual.iter().chain(extra).map(|arg| arg.to_string()).collect();
     let (kept, output, _) = keeper::start(&launch.exe, &launch.cwd, args, launch.sign_in.clone(), launch.limits).await?;
+    let account = accounts::owner(launch.sign_in.as_deref());
     Ok(Session {
         mode_before: launch.mode.clone(),
         launch,
@@ -247,7 +248,7 @@ async fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
         links: Arc::new(|_, _| {}),
         shared: false,
         link: None,
-        background: Background::default(),
+        background: Background { account, ..Default::default() },
         beside: Arc::new(|_, _| {}),
         spent: Some(0.0),
         scheduling: HashMap::new(),
@@ -1379,6 +1380,7 @@ impl Provider for ClaudeCliProvider {
             id: "claude-cli",
             name: "Claude Code",
             available: true,
+            cloud: false,
             modes: vec![
                 Choice::new("manual", "Ask permissions", "Asks before edits and commands"),
                 Choice::new("acceptEdits", "Auto accept edits", "Edits files freely, asks before commands"),
@@ -1533,7 +1535,7 @@ impl Provider for ClaudeCliProvider {
                 description: "Started before ClankerGUI was updated".into(),
                 started_at: now_ms(),
             }));
-            let background = Background { jobs, schedules, asleep: false };
+            let background = Background { jobs, schedules, asleep: false, account: accounts::owner(launch.sign_in.as_deref()) };
             sessions.kept.lock().unwrap().insert(chat.clone(), Arc::downgrade(&kept));
             (outside.background)(&chat, background.clone());
             pace::track(&chat, &launch.pace, launch.own_cpu, &kept);

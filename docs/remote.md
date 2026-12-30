@@ -15,23 +15,24 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `account_add` | `name` | id; it still has to sign in | no |
 | `account_sign_in` | `id` | nothing; opens Claude Code's own sign-in and waits until its window closes | no |
 | `account_remove` | `id` | nothing; signs it out and forgets it | no |
-| `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it | yes |
+| `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it. A chat in the cloud is read again as well; what is new follows as a `chat` event | yes |
+| `look_in_cloud` | | nothing; asks for news of the chats in the cloud, at most every 5 seconds. It also happens by itself every few minutes | yes |
 | `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running | yes |
-| `remove_queued` | `conversationId, itemId` | nothing | yes |
+| `remove_queued` | `conversationId, itemId` | the `Draft` it was, to put back in the message box, or null if it is on its way already | yes |
 | `send_now` | `conversationId, itemId` | nothing; the running reply drops its current step and reads the queued message at once | yes |
 | `stop_message` | `conversationId` | nothing | yes |
 | `stop_job` | `conversationId, jobId` | nothing; ends one job in the background, and a `background` event follows | yes |
 | `answer_permission` | `conversationId, requestId, decision, message: string or null` | nothing | yes |
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
-| `rename_conversation` | `id, title` | nothing | yes |
-| `delete_conversation` | `id` | nothing | yes |
+| `rename_conversation` | `id, title` | nothing; a chat in the cloud is renamed there too | yes |
+| `delete_conversation` | `id` | nothing; a chat in the cloud is archived there | yes |
 | `save_settings` | `settings` | nothing | theme, name, model, effort, mode, pace, `loadouts`, `recentSkills`, `usageLook`, `usageWindow` and `account` only |
 | `save_image` | raw bytes on desktop, `{ data }` in base64 on phones | path | yes |
 | `save_file` | raw bytes, with the name in base64 as the header `name` | path | no |
 | `copied_files` | | paths of files copied in Explorer | no |
 | `media` | `conversationId, which` | `Record<message id, Media[]>`: files its replies name or made with `"shown"`, only the last few replies with `"latest"`, and all there is, with what was sent, with `"all"` | yes |
 | `media_file` | `path` | id to load it by, or null | files attached in a chat only |
-| `pin_conversation` | `id, pinned` | nothing | yes |
+| `pin_conversation` | `id, pinned` | nothing; a chat in the cloud is pinned there too | yes |
 | `set_chat_icon` | `id, icon: string or null, tint: number or null` | nothing; null goes back to the automatic one | yes |
 | `read_text_file` | `path` | text | files changed in a chat only |
 | `set_preview` | `html` | URL to put in the frame | yes |
@@ -58,14 +59,19 @@ Two independent ways:
 
 A turn can therefore start without us: a message sent from the Claude app, or a background task finishing. The provider reports those as outside turns, and the hub shows them like any other.
 
+## Chats in the cloud
+
+A provider with `cloud: true` has chats that run on its own computers. The hub lists them for every account (`Provider::cloud_chats`), keeps them as chats with the same id, and reads what was said when one is opened. How each stands over there comes as a `cloud` event and in `Snapshot.cloud`.
+
+Claude Code answers for these with its own sign-in, through the control requests `list_cloud_sessions`, `get_cloud_session`, `get_cloud_session_transcript` and `update_cloud_session` on its stdin, and `claude -p --cloud <id>` sends a message. Checked with CLI 2.1.335. From here nobody can answer a permission request over there or stop a session, so the interface links to its page on claude.ai for that. Sessions that run on a PC and are only controlled from elsewhere are left out.
+
 ## Phone link
 
 - Off until switched on in Settings. Listens on port 7717 at each address phones may use, never on all of them (`0.0.0.0`), and looks every five seconds for addresses that came or went.
 - Tailscale addresses (100.64.0.0/10) are always used when there are any: they are encrypted, work from anywhere and never change. The PC's address on a home network is plain HTTP, so it is used only on the network it was allowed on. That network is known by its router's hardware address, because 192.168.0.x is the same in many places, and the PC can get another address there at any time.
 - A pairing link names the best address and the others: `http://<address>/#pair=<code>&at=<address>,<address>`. After signing in, a phone gets `{"addresses"}` with the snapshot and whenever they change, and keeps them. So a phone that was paired at home learns the Tailscale address by itself.
 - The Android app asks at all addresses at once, with a head start for the one that worked last. If none answers and it is on the PC's home network, it looks through that network once a minute while it is open.
-- `GET /health?proof=<random>` also answers `{"proofs": [...]}`, one for each paired phone: `base64url(sha256(sha256(token) + sha256(random + "
-" + host)))`. The Android app hands over its token only to a PC that has proved this way that it knows it, for the very address that was asked.
+- `GET /health?proof=<random>` also answers `{"proofs": [...]}`, one for each paired phone: `base64url(sha256(sha256(token) + sha256(random + "\n" + host)))`. The Android app hands over its token only to a PC that has proved this way that it knows it, for the very address that was asked.
 - `GET /` serves the built web app. `POST /pair {code, name}` returns `{token}`. `GET /ws` is the socket: the first message must be `{"token"}` within five seconds, and the reply is `{"snapshot"}` or a close with code 4401.
 - After that the server sends `{"event": ServerEvent}`, without `raw` events, which would be most of the traffic. It also sends `{"ping": true}` every 20 seconds; a client that hears nothing for 45 reconnects.
 - No valid sign-in within five seconds closes with 4408, which means try again. Only 4401 means the token is dead.

@@ -2,7 +2,7 @@ import { ChevronDown, Folder, FolderOpen, Gauge, Hand, ListChecks, type LucideIc
 import { accountName, accountOf } from "../lib/accounts";
 import { fileName, folderName, projectFolder, recentFolders } from "../lib/conversation";
 import { pickFolder, showFolder } from "../lib/platform";
-import { activeCatalog, activeChat, chatOptions, setOptions, useApp } from "../lib/store";
+import { activeCatalog, activeChat, chatOptions, inCloud, setOptions, useApp } from "../lib/store";
 import type { Choice, PaceId } from "../lib/types";
 import { ModelMenu, modelText } from "./ModelMenu";
 import { Icon, Menu, MenuItem, MenuLabel } from "./ui";
@@ -88,10 +88,12 @@ export function ModelPicker({ header = false }: { header?: boolean }) {
   const { provider, model, effort } = options;
   const settings = useApp((s) => s.settings);
   const providers = useApp((s) => s.providers);
+  const background = useApp((s) => (s.activeId ? s.background[s.activeId] : undefined));
   // With one account there is nothing to tell apart, so it says what answers instead of who pays.
-  const through = settings.accounts.length ? accountName(settings, accountOf(settings, options)) : (providers.find((p) => p.id === provider)?.name ?? provider);
+  const through = settings.accounts.length ? accountName(settings, accountOf(settings, options, background)) : (providers.find((p) => p.id === provider)?.name ?? provider);
   const models = useApp(activeCatalog)?.models;
   const planned = providers.filter((p) => !p.available);
+  if (inCloud({ providers }, options)) return null;
   return (
     <Menu
       label="Model and effort for this chat"

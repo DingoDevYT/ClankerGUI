@@ -1,5 +1,6 @@
 import { Bot, CalendarClock, type LucideIcon, Plug, Terminal, Timer } from "lucide-react";
 import { useEffect, useState } from "react";
+import { accountName, accountOf } from "../lib/accounts";
 import { nextRun } from "../lib/cron";
 import { stopJob, useApp } from "../lib/store";
 import type { Background, BackgroundJob, Schedule } from "../lib/types";
@@ -93,10 +94,13 @@ function Planned({ schedule, asleep }: { schedule: Schedule; asleep: boolean }) 
 /** Everything a chat has going on beside its replies: what runs now, and what it will do later. */
 export function JobsPanel({ chatId }: { chatId: string }) {
   const background = useApp((s) => s.background[chatId]);
+  const settings = useApp((s) => s.settings);
+  const chat = useApp((s) => s.chats.find((c) => c.id === chatId));
   if (!background) {
     return <p className="m-auto max-w-64 px-4 pb-16 text-center text-muted">Commands and helpers Claude leaves running show up here, and so do the times it plans for itself.</p>;
   }
-  const { jobs, schedules, asleep } = background;
+  const { jobs, schedules, asleep, account } = background;
+  const moving = jobs.length > 0 && chat && accountOf(settings, chat) !== account;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pt-1 pb-3">
       {jobs.length > 0 && (
@@ -107,6 +111,7 @@ export function JobsPanel({ chatId }: { chatId: string }) {
               <Job key={job.id || i} job={job} chatId={chatId} />
             ))}
           </ul>
+          {moving && <p className="px-1 pt-2.5 text-[0.8125rem] text-faint">This chat stays on {accountName(settings, account)} until these are done, then it moves to {accountName(settings, accountOf(settings, chat))}.</p>}
         </section>
       )}
       {schedules.length > 0 && (

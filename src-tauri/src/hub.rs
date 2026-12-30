@@ -16,7 +16,7 @@ use tauri::ipc::Channel;
 use tokio::{
     select,
     sync::mpsc::{Sender, UnboundedReceiver, UnboundedSender, unbounded_channel},
-    time::{Instant, interval},
+    time::{Instant, interval, sleep},
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -28,8 +28,8 @@ use crate::{
     overnight::UsageWindow,
     pace,
     providers::{
-        Background, Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
-        ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
+        Background, Catalog, CloudChange, CloudChat, CloudStatus, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
+        Provider, ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
         claude_cli,
         claude_past::{self, Past},
     },
@@ -52,6 +52,13 @@ const CARRY_ON: &str = "ClankerGUI was updated, which cut you off in the middle 
 /// Replies that can still gain media: the one being written, and those a message was sent into.
 const LATEST: usize = 3;
 const MAX_ICON: usize = 20;
+/// How often to look for news from the cloud: while a chat over there is at work, and otherwise.
+const LOOK_SOON: Duration = Duration::from_secs(30);
+const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
+/// Someone who comes back to the app sees news no older than this.
+pub const FRESH: Duration = Duration::from_secs(5);
+/// A chat in the cloud is not read again within this time.
+const JUST_READ: Duration = Duration::from_secs(3);
 const BYPASS: &str = "bypassPermissions";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -151,6 +158,8 @@ pub struct Snapshot {
     usage: HashMap<String, Vec<UsageWindow>>,
     remote_links: HashMap<String, String>,
     background: HashMap<String, Background>,
+    /// How chats in the cloud stood when that was last heard.
+    cloud: HashMap<String, CloudChat>,
     /// How much memory the PC has, in bytes.
     total_memory: u64,
 }
@@ -172,6 +181,7 @@ pub enum ServerEvent {
     Report { report: Value },
     RemoteLink { id: String, url: Option<String> },
     Background { id: String, background: Background },
+    Cloud { id: String, chat: CloudChat },
 }
 
 /// Who is asking. Phones are held to the limits in docs/remote.md.
@@ -239,6 +249,7 @@ impl Link {
                     | ServerEvent::Overnight { .. }
                     | ServerEvent::Usage { .. }
                     | ServerEvent::Background { .. }
+                    | ServerEvent::Cloud { .. }
                     | ServerEvent::Report { .. }
                     | ServerEvent::RemoteLink { .. }
                         if *alerts =>
@@ -310,6 +321,10 @@ struct State {
     remote_links: HashMap<String, String>,
     /// Jobs and schedules, for chats that have any.
     background: HashMap<String, Background>,
+    /// How chats in the cloud stand over there.
+    cloud: HashMap<String, CloudChat>,
+    /// When each of those was last read since the app started, and how new it was.
+    cloud_read: HashMap<String, (Instant, i64)>,
     /// Counts `TurnEvents` batches.
     seq: u64,
 }
@@ -349,6 +364,13 @@ impl State {
             let _ = store.save_schedules(id, &background.schedules);
         }
         self.emit(ServerEvent::Background { id: id.into(), background });
+    }
+
+    fn set_cloud(&mut self, chat: CloudChat) {
+        if self.cloud.get(&chat.id) != Some(&chat) {
+            self.cloud.insert(chat.id.clone(), chat.clone());
+            self.emit(ServerEvent::Cloud { id: chat.id.clone(), chat });
+        }
     }
 
     /// The turn did not finish, so queued messages go back to whoever wrote them instead
@@ -392,6 +414,8 @@ pub struct Hub {
     pub shelf: Shelf,
     previews: Mutex<VecDeque<(String, String)>>,
     state: Mutex<State>,
+    /// When the cloud was last looked at. Held meanwhile, so that everyone who asks shares one look.
+    looked: tokio::sync::Mutex<Option<Instant>>,
     /// Set once, as the app starts.
     pub overnight: OnceLock<Arc<crate::overnight::Overnight>>,
 }
@@ -406,6 +430,7 @@ impl Hub {
             shelf: Shelf::default(),
             previews: Mutex::default(),
             state: Mutex::default(),
+            looked: Default::default(),
             overnight: OnceLock::new(),
         });
         for provider in hub.registry.all() {
@@ -433,7 +458,7 @@ impl Hub {
     pub async fn pick_up(self: &Arc<Self>, version: &str) {
         for (id, mut schedules) in self.store.schedules().unwrap_or_default() {
             schedules.retain(|schedule| !schedule.is_over(now_ms()));
-            let asleep = Background { jobs: vec![], schedules, asleep: true };
+            let asleep = Background { schedules, asleep: true, ..Default::default() };
             self.state.lock().unwrap().set_background(&self.store, &id, asleep);
         }
         for provider in self.registry.all() {
@@ -497,6 +522,7 @@ impl Hub {
             usage: state.usage.clone(),
             remote_links: state.remote_links.clone(),
             background: state.background.clone(),
+            cloud: state.cloud.clone(),
             total_memory: job::total_memory(),
         };
         for (owner, event) in mem::take(&mut state.unclaimed) {
@@ -556,6 +582,20 @@ impl Hub {
     /// The chat as it stands, including a reply still being written.
     fn chat(&self, state: &State, id: &str) -> Result<Conversation, String> {
         state.runs.get(id).map_or_else(|| self.store.get(id), |run| Ok(run.chat.clone()))
+    }
+
+    /// The chat for someone who opens it. One in the cloud is read again, which has to be waited
+    /// for the first time.
+    pub async fn open(self: &Arc<Self>, id: &str) -> Result<FetchedConversation, String> {
+        if let Some(chat) = self.store.find(id)?.filter(|chat| self.cloud_of(&chat.meta).is_some()) {
+            let reading = self.clone().read_cloud(id.into());
+            if chat.messages.is_empty() {
+                reading.await?;
+            } else {
+                tokio::spawn(reading);
+            }
+        }
+        self.conversation(id)
     }
 
     pub fn conversation(&self, id: &str) -> Result<FetchedConversation, String> {
@@ -678,14 +718,16 @@ impl Hub {
         Ok(())
     }
 
-    pub fn rename(&self, id: &str, title: String) -> Result<(), String> {
+    pub async fn rename(&self, id: &str, title: String) -> Result<(), String> {
+        self.change_in_cloud(id, CloudChange::Title(&title)).await?;
         self.change(id, |meta| {
             meta.title = title;
             Ok(())
         })
     }
 
-    pub fn pin(&self, id: &str, pinned: bool) -> Result<(), String> {
+    pub async fn pin(&self, id: &str, pinned: bool) -> Result<(), String> {
+        self.change_in_cloud(id, CloudChange::Pinned(pinned)).await?;
         self.change(id, |meta| {
             meta.pinned = pinned;
             Ok(())
@@ -724,24 +766,30 @@ impl Hub {
         Ok(())
     }
 
+    /// One in the cloud is put away over there, where it can be brought back.
     pub async fn delete(&self, id: &str) -> Result<(), String> {
-        {
-            let state = &mut *self.state.lock().unwrap();
-            if let Ok(chat) = self.chat(state, id) {
-                images::remove_pasted(&self.images, &chat.messages);
-            }
-            self.store.delete(id)?;
-            self.store.stop_following(id)?;
-            if let Some(run) = state.runs.remove(id) {
-                run.cancel.cancel();
-            }
-            state.queues.remove(id);
-            state.remote_links.remove(id);
-            state.background.remove(id);
-            self.store.save_schedules(id, &[])?;
-            state.emit(ServerEvent::ChatDeleted { id: id.into() });
-        }
+        self.change_in_cloud(id, CloudChange::Archive).await?;
+        self.forget(&mut self.state.lock().unwrap(), id)?;
         self.release(id).await;
+        Ok(())
+    }
+
+    fn forget(&self, state: &mut State, id: &str) -> Result<(), String> {
+        if let Ok(chat) = self.chat(state, id) {
+            images::remove_pasted(&self.images, &chat.messages);
+        }
+        self.store.delete(id)?;
+        self.store.stop_following(id)?;
+        if let Some(run) = state.runs.remove(id) {
+            run.cancel.cancel();
+        }
+        state.queues.remove(id);
+        state.remote_links.remove(id);
+        state.background.remove(id);
+        state.cloud.remove(id);
+        state.cloud_read.remove(id);
+        self.store.save_schedules(id, &[])?;
+        state.emit(ServerEvent::ChatDeleted { id: id.into() });
         Ok(())
     }
 
@@ -749,6 +797,141 @@ impl Hub {
         for provider in self.registry.all() {
             provider.release(id).await;
         }
+    }
+
+    // Chats in the cloud
+
+    /// The provider of a chat that runs on its provider's own computers.
+    fn cloud_of(&self, meta: &ConversationMeta) -> Option<Arc<dyn Provider>> {
+        self.registry.get(&meta.provider).ok().filter(|provider| provider.info().cloud)
+    }
+
+    async fn change_in_cloud(&self, id: &str, change: CloudChange<'_>) -> Result<(), String> {
+        let Some(meta) = self.store.find(id)?.map(|chat| chat.meta) else { return Ok(()) };
+        let Some(provider) = self.cloud_of(&meta) else { return Ok(()) };
+        let account = self.account_for(&self.state.lock().unwrap(), &meta);
+        provider.change_cloud_chat(&self.store.settings()?, &account, id, change).await
+    }
+
+    /// Keeps up with every account's chats in the cloud, for as long as the app runs.
+    pub async fn watch_cloud(self: Arc<Self>) {
+        loop {
+            self.look_in_cloud(FRESH).await;
+            let working = self.state.lock().unwrap().cloud.values().any(|chat| chat.status == CloudStatus::Working);
+            sleep(if working { LOOK_SOON } else { LOOK_AGAIN }).await;
+        }
+    }
+
+    /// Looks for news, unless that was done less than `age` ago.
+    pub async fn look_in_cloud(self: &Arc<Self>, age: Duration) {
+        let mut looked = self.looked.lock().await;
+        if looked.is_some_and(|at| at.elapsed() < age) {
+            return;
+        }
+        let accounts = self.store.settings().map(|settings| settings.accounts).unwrap_or_default();
+        for account in iter::once(OWN.into()).chain(accounts.into_iter().map(|account| account.id)) {
+            // An account that is signed out, or cannot be reached now, keeps the chats that are known.
+            if let Err(error) = self.follow_cloud(&account).await {
+                eprintln!("Could not look for chats in the cloud: {error}");
+            }
+        }
+        *looked = Some(Instant::now());
+    }
+
+    /// Takes over the chats an account has in the cloud, and lets go of those that are no longer there.
+    async fn follow_cloud(self: &Arc<Self>, account: &str) -> Result<(), String> {
+        for provider in self.registry.all().iter().filter(|provider| provider.info().cloud) {
+            let found = provider.cloud_chats(&self.store.settings()?, account).await?;
+            let name = provider.info().id;
+            let state = &mut *self.state.lock().unwrap();
+            let settings = self.store.settings()?;
+            if known_account(&settings, account) != account {
+                return Ok(());
+            }
+            let chats = self.store.list()?;
+            let theirs = chats.iter().filter(|chat| chat.provider == name && chat.account.as_deref() == Some(account));
+            for gone in theirs.filter(|chat| !found.iter().any(|now| now.id == chat.id)) {
+                self.forget(state, &gone.id)?;
+            }
+            for chat in found {
+                let old = chats.iter().find(|old| old.id == chat.id);
+                let running = state.runs.contains_key(&chat.id);
+                let (title, model, effort) = (chat.title.clone(), chat.model.clone(), chat.effort.clone());
+                let pinned = chat.pinned;
+                match old {
+                    None => {
+                        let meta = ConversationMeta {
+                            id: chat.id.clone(),
+                            title,
+                            provider: name.into(),
+                            model,
+                            effort,
+                            mode: settings.mode.clone(),
+                            pace: settings.pace.clone(),
+                            cwd: None,
+                            session_id: Some(chat.id.clone()),
+                            updated_at: chat.updated_at,
+                            setup: None,
+                            pinned,
+                            icon: None,
+                            tint: None,
+                            account: Some(account.into()),
+                        };
+                        self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
+                        state.emit(ServerEvent::Chat { meta });
+                    }
+                    Some(old) if !running => {
+                        let updated_at = old.updated_at.max(chat.updated_at);
+                        let meta = ConversationMeta { title, model, effort, pinned, updated_at, ..old.clone() };
+                        if meta != *old {
+                            self.store.save_meta(&meta)?;
+                            state.emit(ServerEvent::Chat { meta });
+                        }
+                    }
+                    Some(_) => {}
+                }
+                // One that was opened here is followed as soon as it goes on over there.
+                if chat.status == CloudStatus::Working && !running && state.cloud_read.contains_key(&chat.id) {
+                    tokio::spawn(self.clone().read_cloud(chat.id.clone()));
+                }
+                state.set_cloud(chat);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what was said in a chat in the cloud, and follows it if it is at work.
+    async fn read_cloud(self: Arc<Self>, id: String) -> Result<(), String> {
+        let Some(meta) = self.store.find(&id)?.map(|chat| chat.meta) else { return Ok(()) };
+        let Some(provider) = self.cloud_of(&meta) else { return Ok(()) };
+        let (known, account) = {
+            let state = self.state.lock().unwrap();
+            let read = state.cloud_read.get(&id);
+            if state.runs.contains_key(&id) || read.is_some_and(|(at, _)| at.elapsed() < JUST_READ) {
+                return Ok(());
+            }
+            (read.map(|(_, updated_at)| *updated_at), self.account_for(&state, &meta))
+        };
+        let (chat, messages) = provider.cloud_chat(&self.store.settings()?, &account, &id, known, &self.images).await?;
+        let state = &mut *self.state.lock().unwrap();
+        // It may have gone on here in the meantime, or be gone.
+        let Some(mut now) = self.store.find(&id)?.filter(|_| !state.runs.contains_key(&id)) else { return Ok(()) };
+        state.cloud_read.insert(id, (Instant::now(), chat.updated_at));
+        let mut working = chat.status == CloudStatus::Working;
+        if let Some(messages) = messages.filter(|messages| *messages != now.messages) {
+            // Said just now, and about to be answered.
+            working |= messages.last().is_some_and(|message| message["role"] == "user");
+            now.messages = messages;
+            // Whoever shows it fetches it again when it gets newer.
+            now.meta.updated_at = chat.updated_at.max(now.meta.updated_at + 1);
+            self.store.save(&now)?;
+            state.emit(ServerEvent::Chat { meta: now.meta.clone() });
+        }
+        state.set_cloud(chat);
+        if working {
+            self.start(state, now, None);
+        }
+        Ok(())
     }
 
     // Turns
@@ -767,6 +950,9 @@ impl Hub {
         }
         self.catch_up(&id)?;
         let state = &mut *self.state.lock().unwrap();
+        if !draft.attachments.is_empty() && self.chat(state, &id).is_ok_and(|chat| self.cloud_of(&chat.meta).is_some()) {
+            return Err("Files cannot be sent to a cloud session from here.".into());
+        }
         let is_phone = matches!(client, Client::Phone(_));
         if is_phone {
             for path in &draft.attachments {
@@ -799,17 +985,18 @@ impl Hub {
                 Conversation { meta, messages: vec![] }
             }
         };
-        self.start(state, chat, draft);
+        self.start(state, chat, Some(draft));
         Ok(())
     }
 
-    fn start(self: &Arc<Self>, state: &mut State, chat: Conversation, draft: Draft) {
-        let (prompt, images) = spoken(&draft);
+    /// Without anything to say, a chat in the cloud is only followed.
+    fn start(self: &Arc<Self>, state: &mut State, chat: Conversation, draft: Option<Draft>) {
+        let (prompt, images) = draft.as_ref().map(spoken).unwrap_or_default();
         let history = chat.messages.iter().map(|m| HistoryMessage {
             role: m["role"].as_str().unwrap_or_default().into(),
             text: message_text(m),
         });
-        let news = news(&chat, &draft.text);
+        let news = draft.as_ref().and_then(|draft| news(&chat, &draft.text));
         let schedules = state.background.get(&chat.meta.id).map(|background| background.schedules.clone()).unwrap_or_default();
         let request = TurnRequest {
             schedules,
@@ -817,10 +1004,10 @@ impl Hub {
             images,
             news: news.clone(),
             history: history.filter(|m| !m.text.is_empty()).collect(),
-            ..self.request(&chat.meta)
+            ..self.request(state, &chat.meta)
         };
         let (id, provider) = (chat.meta.id.clone(), chat.meta.provider.clone());
-        let control = self.begin(state, chat, Some(&draft), news);
+        let control = self.begin(state, chat, draft.as_ref(), news);
         let turn = control.turn.id.clone();
         let (sender, inbox) = unbounded_channel();
         let events: EventSink = Arc::new(move |event| {
@@ -910,11 +1097,12 @@ impl Hub {
         let (note_sender, notes) = unbounded_channel();
         let (change_sender, changes) = unbounded_channel();
         let control = TurnControl { turn: turn.clone(), cancel: cancel.clone(), replies, notes, changes };
+        let account = self.account_for(state, &chat.meta);
         state.runs.insert(
             chat.meta.id.clone(),
             Run {
                 turn: turn.id,
-                account: self.account_for(&chat.meta),
+                account,
                 chat,
                 state: run,
                 cancel,
@@ -1054,10 +1242,25 @@ impl Hub {
                 let next = queue.remove(0);
                 queue.iter_mut().for_each(|message| message.sending = false);
                 state.set_queue(id, queue);
-                self.start(state, run.chat, next.draft);
+                return self.start(state, run.chat, Some(next.draft));
             }
             Some(queue) => state.return_queue(id, queue),
             None => {}
+        }
+        // Whether it is done or waits for an answer, only the cloud can say.
+        if self.cloud_of(&run.chat.meta).is_some() {
+            // One that was only followed came in two halves, which are whole once they are read again.
+            let halves = run.chat.messages.iter().rev().nth(1).is_some_and(|before| before["role"] == "assistant");
+            if halves {
+                state.cloud_read.remove(id);
+            }
+            let (hub, id) = (self.clone(), id.to_string());
+            tokio::spawn(async move {
+                if halves {
+                    let _ = hub.clone().read_cloud(id).await;
+                }
+                hub.look_in_cloud(Duration::ZERO).await;
+            });
         }
     }
 
@@ -1081,12 +1284,13 @@ impl Hub {
         }
     }
 
-    pub fn remove_queued(&self, id: &str, item: &str) {
+    /// Hands back what it said. None if it is on its way already, and then it stays.
+    pub fn remove_queued(&self, id: &str, item: &str) -> Option<Draft> {
         let state = &mut *self.state.lock().unwrap();
-        if let Some(mut queue) = state.queues.remove(id) {
-            queue.retain(|q| q.id != item || q.sending);
-            state.set_queue(id, queue);
-        }
+        let mut queue = state.queues.get(id)?.clone();
+        let removed = queue.remove(queue.iter().position(|q| q.id == item && !q.sending)?);
+        state.set_queue(id, queue);
+        Some(removed.draft)
     }
 
     /// Hands a queued message to the reply being written, instead of keeping it for the next one.
@@ -1151,7 +1355,7 @@ impl Hub {
     }
 
     /// What a provider needs to work on a chat, with nothing to say yet.
-    fn request(&self, meta: &ConversationMeta) -> TurnRequest {
+    fn request(&self, state: &State, meta: &ConversationMeta) -> TurnRequest {
         let cwd = meta.cwd.as_ref().filter(|c| !c.is_empty());
         // Until it has a session of its own, a chat from another app goes on from a copy.
         let origin = self.store.origin(&meta.id).ok().flatten();
@@ -1175,7 +1379,7 @@ impl Hub {
             schedules: vec![],
             cwd: cwd.map_or_else(|| self.workspace.clone(), PathBuf::from),
             resume,
-            account: self.account_for(meta),
+            account: self.account_for(state, meta),
             history: vec![],
         }
     }
@@ -1185,7 +1389,8 @@ impl Hub {
         let meta = self.conversation(id)?.chat.meta;
         let settings = self.store.settings()?;
         let provider = self.registry.get(&meta.provider)?;
-        provider.set_remote_control(&settings, &self.request(&meta), enabled).await
+        let request = self.request(&self.state.lock().unwrap(), &meta);
+        provider.set_remote_control(&settings, &request, enabled).await
     }
 
     /// Brings the Claude app in line with the setting: the latest chats go in, so they can be
@@ -1196,7 +1401,7 @@ impl Hub {
             let elsewhere: HashSet<String> =
                 self.store.origins()?.into_iter().filter(|o| o.following).map(|o| o.chat).collect();
             let recent = |chat: &ConversationMeta| chat.updated_at > now_ms() - RECENT && !elsewhere.contains(&chat.id);
-            let newest = chats.into_iter().filter(recent);
+            let newest = chats.into_iter().filter(|chat| recent(chat) && self.cloud_of(chat).is_none());
             newest.take(MAX_SHARED).map(|chat| chat.id).collect()
         } else {
             self.state.lock().unwrap().remote_links.keys().cloned().collect()
@@ -1219,15 +1424,19 @@ impl Hub {
         self.store.settings().map(|settings| known_account(&settings, &settings.account)).unwrap_or_default()
     }
 
-    fn account_for(&self, meta: &ConversationMeta) -> String {
+    /// Changing accounts never ends what a chat left running: it moves over once that is done.
+    fn account_for(&self, state: &State, meta: &ConversationMeta) -> String {
         let settings = self.store.settings().unwrap_or_default();
-        known_account(&settings, meta.account.as_ref().unwrap_or(&settings.account))
+        let busy = state.background.get(&meta.id).filter(|background| !background.jobs.is_empty());
+        let account = busy.map(|background| &background.account).or(meta.account.as_ref());
+        known_account(&settings, account.unwrap_or(&settings.account))
     }
 
     /// The account a chat works as: right now, if it is writing a reply, or else from the next message on.
     pub fn account_of(&self, id: &str) -> String {
-        let running = self.state.lock().unwrap().runs.get(id).map(|run| run.account.clone());
-        running.unwrap_or_else(|| self.store.get(id).map(|chat| self.account_for(&chat.meta)).unwrap_or_default())
+        let state = self.state.lock().unwrap();
+        let running = state.runs.get(id).map(|run| run.account.clone());
+        running.unwrap_or_else(|| self.store.get(id).map(|chat| self.account_for(&state, &chat.meta)).unwrap_or_default())
     }
 
     fn claude(&self) -> Result<PathBuf, String> {
@@ -1247,19 +1456,22 @@ impl Hub {
     /// Makes room for another account, which still has to sign in.
     pub fn add_account(&self, name: &str) -> Result<String, String> {
         let id = random::<8>();
-        self.change_settings(|settings| settings.accounts.push(Account { id: id.clone(), name: name.trim().into() }))?;
+        self.change_settings(|settings| settings.accounts.push(Account { id: id.clone(), name: name.trim().into(), picture: None }))?;
         Ok(id)
     }
 
-    pub async fn sign_in(&self, id: &str) -> Result<(), String> {
+    pub async fn sign_in(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let settings = self.store.settings()?;
         if known_account(&settings, id) != id {
             return Err("There is no such account.".into());
         }
-        accounts::sign_in(&self.claude()?, id).await
+        accounts::sign_in(&self.claude()?, id).await?;
+        let hub = self.clone();
+        tokio::spawn(async move { hub.look_in_cloud(Duration::ZERO).await });
+        Ok(())
     }
 
-    /// Chats that worked as this account follow the setting again.
+    /// Chats that worked as this account follow the setting again. Those in its cloud stay there.
     pub async fn remove_account(&self, id: &str) -> Result<(), String> {
         let settings = self.store.settings()?;
         if id == OWN || known_account(&settings, id) != id {
@@ -1272,6 +1484,10 @@ impl Hub {
             }
         })?;
         for chat in self.store.list()?.into_iter().filter(|chat| chat.account.as_deref() == Some(id)) {
+            if self.cloud_of(&chat).is_some() {
+                self.forget(&mut self.state.lock().unwrap(), &chat.id)?;
+                continue;
+            }
             self.change(&chat.id, |meta| {
                 meta.account = None;
                 Ok(())
@@ -1528,7 +1744,7 @@ impl Hub {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::providers::fake::{EDITED, FakeProvider};
+    use crate::providers::{BackgroundJob, fake::{EDITED, FakeCloud, FakeProvider}};
     use crate::conversation::apply_event;
     use crate::setup::Loadout;
     use std::fs;
@@ -1538,6 +1754,13 @@ pub mod tests {
         let images = std::env::temp_dir().join(format!("clankergui-test-{}", random::<8>()));
         let store = Store::open(Path::new(":memory:")).unwrap();
         Hub::new(store, ProviderRegistry(vec![Arc::new(FakeProvider)]), std::env::temp_dir(), images)
+    }
+
+    fn cloud_hub() -> (Arc<Hub>, Arc<FakeCloud>) {
+        let cloud = Arc::new(FakeCloud::default());
+        let images = std::env::temp_dir().join(format!("clankergui-test-{}", random::<8>()));
+        let registry = ProviderRegistry(vec![Arc::new(FakeProvider), cloud.clone()]);
+        (Hub::new(Store::open(Path::new(":memory:")).unwrap(), registry, std::env::temp_dir(), images), cloud)
     }
 
     pub fn options() -> ChatOptions {
@@ -1592,7 +1815,8 @@ pub mod tests {
         say(&hub, "not this", Client::Desktop);
         say(&hub, "third", Client::Desktop);
         let unwanted = hub.state.lock().unwrap().queues["c"][1].id.clone();
-        hub.remove_queued("c", &unwanted);
+        assert_eq!(hub.remove_queued("c", &unwanted).unwrap().text, "not this");
+        assert!(hub.remove_queued("c", &unwanted).is_none());
         let mut seen = until(&mut events, asks).await;
         let request = hub.state.lock().unwrap().runs["c"].state.permissions[0].clone();
         assert_eq!((&request["id"], request.get("type")), (&json!("p"), None));
@@ -1669,7 +1893,7 @@ pub mod tests {
 
             // A reloaded window replaces the one before it.
             hub.connect_desktop(channel("second")).unwrap();
-            hub.rename("c", "New".into()).unwrap();
+            hub.rename("c", "New".into()).await.unwrap();
             assert_eq!(received.lock().unwrap()[1..], [("second", json!("chat"))]);
         }
     }
@@ -1833,10 +2057,10 @@ pub mod tests {
         let mut events = hub.listen();
         say(&hub, "hi", Client::Desktop);
         until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
-        let account = |hub: &Hub| hub.request(&hub.store.get("c").unwrap().meta).account;
+        let account = |hub: &Hub| hub.request(&hub.state.lock().unwrap(), &hub.store.get("c").unwrap().meta).account;
         assert_eq!((account(&hub), hub.account()), (OWN.into(), OWN.into()));
         let work = hub.add_account(" Work ").unwrap();
-        assert_eq!(hub.store.settings().unwrap().accounts, [Account { id: work.clone(), name: "Work".into() }]);
+        assert_eq!(hub.store.settings().unwrap().accounts, [Account { id: work.clone(), name: "Work".into(), picture: None }]);
 
         // A phone can change over, but only to an account that is there.
         let using = |account: &str| Settings { account: account.into(), provider: "fake".into(), ..hub.store.settings().unwrap() };
@@ -1849,6 +2073,15 @@ pub mod tests {
         assert_eq!((account(&hub), hub.account()), (OWN.into(), work.clone()));
         assert!(hub.set_options("c", with("gone"), &phone("p")).is_err());
         hub.set_options("c", with(&work), &Client::Desktop).unwrap();
+
+        // What runs in the background goes on as it was, and the chat moves once that is done.
+        let job = BackgroundJob { id: "j".into(), kind: "local_bash".into(), description: "Server".into(), started_at: 0 };
+        let mut background = Background { jobs: vec![job], ..Default::default() };
+        hub.state.lock().unwrap().set_background(&hub.store, "c", background.clone());
+        assert_eq!((account(&hub), hub.account_of("c")), (OWN.into(), OWN.into()));
+        background.jobs.clear();
+        hub.state.lock().unwrap().set_background(&hub.store, "c", background);
+        assert_eq!(account(&hub), work);
 
         // Once it is removed, nothing uses it any more. There is no Claude here to sign it out with.
         let _ = hub.remove_account(&work).await;
@@ -1869,7 +2102,7 @@ pub mod tests {
             recurring: true,
             next_at: Some(5),
         };
-        let background = Background { jobs: vec![], schedules: vec![schedule], asleep: false };
+        let background = Background { schedules: vec![schedule], ..Default::default() };
         hub.state.lock().unwrap().set_background(&hub.store, "c", background.clone());
         until(&mut events, |e| matches!(e, ServerEvent::Background { id, background: b } if id == "c" && *b == background)).await;
         let snapshot = json!(hub.connect_desktop(Channel::new(|_| Ok(()))).unwrap());
@@ -1945,7 +2178,7 @@ pub mod tests {
         assert_eq!(said(&hub), "Sail further");
 
         // A new name over there wins, but looking again does not undo one given here.
-        hub.rename(&id, "Mine".into()).unwrap();
+        hub.rename(&id, "Mine".into()).await.unwrap();
         hub.follow_past(vec![Past { updated_at: 6, ..boats.clone() }]).unwrap();
         let title = |hub: &Hub| hub.store.list().unwrap()[0].title.clone();
         assert_eq!(title(&hub), "Mine");
@@ -1954,7 +2187,7 @@ pub mod tests {
 
         // The same goes for a pin.
         let pinned = |hub: &Hub| hub.store.list().unwrap()[0].pinned;
-        hub.pin(&id, true).unwrap();
+        hub.pin(&id, true).await.unwrap();
         hub.follow_past(vec![Past { updated_at: 7, title: "Ships".into(), ..boats.clone() }]).unwrap();
         assert!(pinned(&hub));
         for now in [true, false] {
@@ -1964,11 +2197,13 @@ pub mod tests {
 
         // Going on works on a copy until the chat has a session of its own.
         let meta = |hub: &Hub| hub.store.list().unwrap()[0].clone();
-        assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Copy(_))));
+        let resume = |hub: &Hub| hub.request(&hub.state.lock().unwrap(), &meta(hub)).resume;
+        assert!(matches!(resume(&hub), Some(Resume::Copy(_))));
         hub.send(id.clone(), draft("Go on", &[]), None, Client::Desktop).unwrap();
-        assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Copy(_))));
+        let resume = |hub: &Hub| hub.request(&hub.state.lock().unwrap(), &meta(hub)).resume;
+        assert!(matches!(resume(&hub), Some(Resume::Copy(_))));
         hub.store.save_meta(&ConversationMeta { session_id: Some("own".into()), ..meta(&hub) }).unwrap();
-        assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Own(id)) if id == "own"));
+        assert!(matches!(resume(&hub), Some(Resume::Own(id)) if id == "own"));
         hub.follow_past(vec![Past { updated_at: 9, title: "Theirs".into(), ..boats.clone() }]).unwrap();
         assert_eq!((title(&hub), hub.store.list().unwrap().len()), ("Ships".into(), 1));
         // Pins still come over once it goes on here.
@@ -1983,6 +2218,59 @@ pub mod tests {
         hub.follow_past(vec![Past { archived: true, ..other }]).unwrap();
         assert!(hub.store.list().unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn chats_in_the_cloud_come_and_go_as_they_do_over_there() {
+        let (hub, cloud) = cloud_hub();
+        let mut events = hub.listen();
+        let ended = |e: &ServerEvent| matches!(e, ServerEvent::TurnEnded { .. });
+        cloud.change(|chats| {
+            chats.insert("one".into(), (CloudStatus::Idle, 5, vec!["Hello"]));
+            chats.insert("two".into(), (CloudStatus::Idle, 6, vec!["Bye"]));
+        });
+        hub.look_in_cloud(Duration::ZERO).await;
+        let list = |hub: &Hub| hub.store.list().unwrap().into_iter().map(|chat| (chat.id, chat.title)).collect::<Vec<_>>();
+        assert_eq!(list(&hub), [("two".into(), "Chat two".into()), ("one".into(), "Chat one".into())]);
+        assert_eq!(hub.store.get("one").unwrap().meta.account.as_deref(), Some(OWN));
+
+        // It is read as it is opened. Later on what is known shows at once, and what is new follows.
+        let texts = |chat: &Conversation| chat.messages.iter().map(message_text).collect::<Vec<_>>();
+        assert_eq!(texts(&hub.open("one").await.unwrap().chat), ["Hello"]);
+        cloud.change(|chats| {
+            chats.insert("one".into(), (CloudStatus::Working, 7, vec!["Hello", "Working"]));
+        });
+        hub.state.lock().unwrap().cloud_read.get_mut("one").unwrap().0 -= JUST_READ;
+        until(&mut events, |e| matches!(e, ServerEvent::Cloud { id, .. } if id == "one")).await;
+        assert_eq!(texts(&hub.open("one").await.unwrap().chat), ["Hello"]);
+        let seen = until(&mut events, ended).await;
+        assert!(seen.iter().any(|e| matches!(e, ServerEvent::Cloud { chat, .. } if chat.status == CloudStatus::Working)));
+        assert!(seen.iter().any(|e| matches!(e, ServerEvent::TurnStarted { user: None, .. })), "work under way is followed");
+        // Then it is read once more, as one.
+        until(&mut events, |e| matches!(e, ServerEvent::Chat { meta } if meta.id == "one")).await;
+        assert_eq!(texts(&hub.store.get("one").unwrap()), ["Hello", "Working, followed"]);
+
+        hub.send("one".into(), draft("Go", &[]), None, Client::Desktop).unwrap();
+        assert!(hub.send("one".into(), draft("Go", &["C:\\a.txt"]), None, Client::Desktop).is_err());
+        until(&mut events, ended).await;
+        assert_eq!(texts(&hub.store.get("one").unwrap())[2..], ["Go", "Go"]);
+
+        // Names and pins are changed over there first, and one that is put away or gone leaves the list.
+        hub.rename("one", "Mine".into()).await.unwrap();
+        hub.pin("one", true).await.unwrap();
+        hub.delete("one").await.unwrap();
+        assert_eq!(*cloud.heard.lock().unwrap(), ["one: called Mine", "one: pinned true", "one: archived"]);
+        cloud.change(|chats| {
+            chats.remove("one");
+        });
+        hub.look_in_cloud(Duration::ZERO).await;
+        assert_eq!(list(&hub).len(), 1);
+        cloud.change(|chats| chats.clear());
+        hub.look_in_cloud(Duration::from_secs(60)).await;
+        assert_eq!(list(&hub).len(), 1, "not again so soon");
+        hub.look_in_cloud(Duration::ZERO).await;
+        assert!(list(&hub).is_empty());
+    }
+
     #[tokio::test]
     async fn a_queued_message_can_join_the_reply_being_written() {
         let hub = hub();

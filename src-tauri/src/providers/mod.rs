@@ -1,4 +1,5 @@
 pub mod claude_cli;
+mod claude_cloud;
 mod claude_extensions;
 pub mod claude_past;
 #[cfg(test)]
@@ -50,6 +51,8 @@ pub struct Background {
     pub schedules: Vec<Schedule>,
     /// Nothing runs for this chat now. Its schedules start again with its next message.
     pub asleep: bool,
+    /// The account the jobs run on, whichever is in use by now.
+    pub account: String,
 }
 
 impl Background {
@@ -140,7 +143,44 @@ pub struct ProviderInfo {
     pub name: &'static str,
     /// False for placeholder entries that have no adapter yet.
     pub available: bool,
+    /// Its chats run on its own computers. They come from there, see `Provider::cloud_chats`, and none start here.
+    pub cloud: bool,
     pub modes: Vec<Choice>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudStatus {
+    Idle,
+    Working,
+    /// It waits for an answer that can only be given in the provider's own app.
+    Asking,
+    Failed,
+}
+
+/// A chat on a provider's own computers, as it stands over there.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudChat {
+    pub id: String,
+    pub title: String,
+    /// Milliseconds since 1970.
+    pub updated_at: i64,
+    pub pinned: bool,
+    pub model: String,
+    pub effort: String,
+    pub status: CloudStatus,
+    pub repository: Option<String>,
+    pub branch: Option<String>,
+    /// Its page in the provider's own app.
+    pub link: String,
+}
+
+pub enum CloudChange<'a> {
+    Title(&'a str),
+    Pinned(bool),
+    /// Puts it away, which also ends its work.
+    Archive,
 }
 
 #[derive(Serialize, Default)]
@@ -367,7 +407,8 @@ pub trait Provider: Send + Sync {
     /// What there is in a folder, for `settings.account`.
     async fn catalog(&self, settings: &Settings, cwd: &Path) -> Result<Catalog, String>;
     /// Runs one user turn, streaming events, and returns when the reply is complete,
-    /// stopped through `control.cancel`, or failed.
+    /// stopped through `control.cancel`, or failed. Without a prompt, which only happens to chats
+    /// in the cloud, it follows what is being written already.
     async fn run_turn(
         &self,
         settings: &Settings,
@@ -396,6 +437,25 @@ pub trait Provider: Send + Sync {
     ) -> Result<Option<String>, String> {
         Err(format!("{} cannot be controlled from another app.", self.info().name))
     }
+    /// The chats an account has in the cloud, without those that were put away.
+    async fn cloud_chats(&self, _settings: &Settings, _account: &str) -> Result<Vec<CloudChat>, String> {
+        Ok(vec![])
+    }
+    /// One of them, with its messages as the host keeps them. `known` is the `updated_at` of the
+    /// messages the host has: if there is nothing newer, None comes in their place. Pictures go in `images`.
+    async fn cloud_chat(
+        &self,
+        _settings: &Settings,
+        _account: &str,
+        _id: &str,
+        _known: Option<i64>,
+        _images: &Path,
+    ) -> Result<(CloudChat, Option<Vec<Value>>), String> {
+        Err(format!("{} has no chats in the cloud.", self.info().name))
+    }
+    async fn change_cloud_chat(&self, _settings: &Settings, _account: &str, _id: &str, _change: CloudChange<'_>) -> Result<(), String> {
+        Err(format!("{} has no chats in the cloud.", self.info().name))
+    }
 }
 
 pub struct ProviderRegistry(pub Vec<Arc<dyn Provider>>);
@@ -404,6 +464,7 @@ impl ProviderRegistry {
     pub fn new() -> Self {
         Self(vec![
             Arc::new(claude_cli::ClaudeCliProvider::default()),
+            Arc::new(claude_cloud::ClaudeCloudProvider::default()),
             Arc::new(planned::PlannedProvider::new("openai", "OpenAI-compatible API")),
             Arc::new(planned::PlannedProvider::new("ollama", "Ollama")),
             Arc::new(planned::PlannedProvider::new("gemini", "Gemini")),

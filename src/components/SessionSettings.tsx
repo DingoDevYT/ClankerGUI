@@ -5,7 +5,7 @@ import { api, mediaUrl } from "../lib/api";
 import { chatTint } from "../lib/crew";
 import { type Found, listMedia, searchMedia } from "../lib/media";
 import { NO_SETUP, restingForm } from "../lib/setup";
-import { catalogFor, changeOptions, loadCatalog, renameChat, setChatIcon, showInChat, useApp } from "../lib/store";
+import { catalogFor, changeOptions, inCloud, loadCatalog, renameChat, setChatIcon, showInChat, useApp } from "../lib/store";
 import type { ChatSetup, ConversationMeta, Media } from "../lib/types";
 import { TINT_NAMES, tintColor } from "../mascot/engine";
 import type { FormName } from "../mascot/forms";
@@ -254,7 +254,9 @@ function MediaTab({ chat }: { chat: ConversationMeta }) {
 export function SessionSettings({ id }: { id: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const chat = useApp((s) => s.chats.find((c) => c.id === id));
-  const [tab, setTab] = useState<Tab>("setup");
+  // How a session in the cloud works is decided over there.
+  const cloud = useApp((s) => inCloud(s, chat));
+  const [tab, setTab] = useState<Tab>(cloud ? "icon" : "setup");
   useEffect(() => {
     dialog.current?.showModal();
     // Or the name would be ready for typing, which on a phone brings up the keyboard.
@@ -290,7 +292,7 @@ export function SessionSettings({ id }: { id: string }) {
         <IconButton icon={X} label="Close" className="self-start" onClick={close} />
       </div>
       <div className="shrink-0 px-6 pt-2">
-        <Segments label="Session settings" options={TABS} value={tab} onChange={setTab} />
+        <Segments label="Session settings" options={cloud ? TABS.slice(1) : TABS} value={tab} onChange={setTab} />
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pt-5 pb-7">
         {tab === "setup" && <SetupTab chat={chat} />}

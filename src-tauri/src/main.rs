@@ -30,7 +30,7 @@ use std::{
 
 use accounts::AccountStatus;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot, Which};
+use hub::{ChatOptions, Client, Draft, FRESH, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot, Which};
 use media::Media;
 use overnight::{Overnight, Plan, UsageWindow};
 use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
@@ -100,9 +100,16 @@ async fn account_remove(hub: State<'_, Arc<Hub>>, id: String) -> Result<(), Stri
     hub.remove_account(&id).await
 }
 
-#[tauri::command(async)]
-fn get_conversation(hub: State<Arc<Hub>>, id: String) -> Result<FetchedConversation, String> {
-    hub.conversation(&id)
+#[tauri::command]
+async fn get_conversation(hub: State<'_, Arc<Hub>>, id: String) -> Result<FetchedConversation, String> {
+    hub.open(&id).await
+}
+
+/// Someone is back, and may have been busy on claude.ai meanwhile.
+#[tauri::command]
+async fn look_in_cloud(hub: State<'_, Arc<Hub>>) -> Result<(), String> {
+    hub.look_in_cloud(FRESH).await;
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -111,8 +118,8 @@ fn send_message(hub: State<Arc<Hub>>, request: SendRequest) -> Result<(), String
 }
 
 #[tauri::command(async)]
-fn remove_queued(hub: State<Arc<Hub>>, conversation_id: String, item_id: String) {
-    hub.remove_queued(&conversation_id, &item_id);
+fn remove_queued(hub: State<Arc<Hub>>, conversation_id: String, item_id: String) -> Option<Draft> {
+    hub.remove_queued(&conversation_id, &item_id)
 }
 
 #[tauri::command(async)]
@@ -147,9 +154,9 @@ fn set_chat_options(hub: State<Arc<Hub>>, conversation_id: String, options: Chat
     hub.set_options(&conversation_id, options, &Client::Desktop)
 }
 
-#[tauri::command(async)]
-fn rename_conversation(hub: State<Arc<Hub>>, id: String, title: String) -> Result<(), String> {
-    hub.rename(&id, title)
+#[tauri::command]
+async fn rename_conversation(hub: State<'_, Arc<Hub>>, id: String, title: String) -> Result<(), String> {
+    hub.rename(&id, title).await
 }
 
 #[tauri::command]
@@ -200,9 +207,9 @@ fn media_file(hub: State<Arc<Hub>>, path: PathBuf) -> Option<String> {
     hub.shelf.put(&path)
 }
 
-#[tauri::command(async)]
-fn pin_conversation(hub: State<Arc<Hub>>, id: String, pinned: bool) -> Result<(), String> {
-    hub.pin(&id, pinned)
+#[tauri::command]
+async fn pin_conversation(hub: State<'_, Arc<Hub>>, id: String, pinned: bool) -> Result<(), String> {
+    hub.pin(&id, pinned).await
 }
 
 #[tauri::command(async)]
@@ -406,6 +413,7 @@ fn main() {
                     thread::sleep(LOOK_EVERY);
                 }
             });
+            tauri::async_runtime::spawn(hub.clone().watch_cloud());
             app.manage(hub);
             app.manage(styles);
             app.manage(remote.clone());
@@ -421,6 +429,7 @@ fn main() {
             account_sign_in,
             account_remove,
             get_conversation,
+            look_in_cloud,
             send_message,
             remove_queued,
             send_now,

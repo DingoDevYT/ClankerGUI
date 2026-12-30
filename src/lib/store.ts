@@ -10,6 +10,7 @@ import type {
   Background,
   Catalog,
   ChatOptions,
+  CloudChat,
   ConversationMeta,
   Decision,
   Draft,
@@ -73,6 +74,8 @@ interface AppState {
   remoteLinks: Record<string, string>;
   /** Jobs and schedules, for chats that have any. */
   background: Record<string, Background>;
+  /** How chats in the cloud stand over there. */
+  cloud: Record<string, CloudChat>;
   /** Newest first. */
   reports: MorningReport[];
   sidebar: boolean;
@@ -120,6 +123,7 @@ export const useApp = create<AppState>()(() => ({
     loadouts: [],
     accounts: [],
     ownAccount: "",
+    ownPicture: null,
     account: "",
     usageLook: null,
     usageWindow: null,
@@ -148,6 +152,7 @@ export const useApp = create<AppState>()(() => ({
   usage: {},
   remoteLinks: {},
   background: {},
+  cloud: {},
   reports: [],
   sidebar: true,
   panel: null,
@@ -174,6 +179,8 @@ const pickOptions = ({ provider, model, effort, mode, pace, setup, cwd, account 
 export const activeChat = (s: AppState) => (s.activeId ? s.open[s.activeId] : undefined);
 export const chatOptions = (s: AppState): ChatOptions => activeChat(s) ?? s.fresh;
 export const activeRun = (s: AppState) => (s.activeId ? s.runs[s.activeId] : undefined);
+/** Whether a chat runs in the cloud, where it also gets its model, mode and folder. */
+export const inCloud = (s: Pick<AppState, "providers">, chat?: Pick<ConversationMeta, "provider">) => !!chat && s.providers.some((p) => p.cloud && p.id === chat.provider);
 export const activeDraft = (s: AppState) => s.drafts[s.activeId ?? NEW] ?? EMPTY;
 const NO_QUEUE: QueuedMessage[] = [];
 export const activeQueue = (s: AppState) => (s.activeId && s.queues[s.activeId]) || NO_QUEUE;
@@ -194,6 +201,7 @@ export async function start() {
   if (started) return;
   started = true;
   addEventListener("hashchange", openLinked);
+  addEventListener("focus", lookInCloud);
   try {
     // A device that is no longer accepted also forgets the chats it was showing.
     const link = (now: Link) => set(now === "unpaired" ? { ...useApp.getInitialState(), link: now } : { link: now });
@@ -203,7 +211,7 @@ export async function start() {
   }
 }
 
-function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, background, totalMemory }: Snapshot) {
+function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, background, cloud, totalMemory }: Snapshot) {
   const old = get();
   client = id;
   applyTheme(settings.theme);
@@ -220,6 +228,7 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
     usage,
     remoteLinks,
     background,
+    cloud,
     totalMemory,
     activeId,
     // Events may have been missed, so only the chat on screen stays, until its new copy arrives.
@@ -237,6 +246,12 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
   if (old.status?.ready) loadCatalog();
   else checkProvider().catch(report);
   openLinked();
+}
+
+/** Someone who comes back may have been busy on claude.ai with the chat that is open. */
+function lookInCloud() {
+  const { ready, cloud } = get();
+  if (ready && (inCloud(get(), activeChat(get())) || Object.values(cloud).some((chat) => chat.status === "working"))) api.lookInCloud().catch(() => {});
 }
 
 /** Opens the chat named in the address: tapping an alert in the phone app leads here. */
@@ -431,6 +446,7 @@ function forgetChat(id: string) {
     unread: omit(s.unread, id),
     media: omit(s.media, id),
     background: omit(s.background, id),
+    cloud: omit(s.cloud, id),
     sessionSettings: s.sessionSettings === id ? null : s.sessionSettings,
   }));
 }
@@ -468,6 +484,7 @@ export function editDraft(patch: Partial<Draft>) {
 }
 
 export function attach(paths: string[]) {
+  if (inCloud(get(), activeChat(get()))) return report("Files cannot be sent to a cloud session from here.");
   const { attachments } = activeDraft(get());
   editDraft({ attachments: [...new Set([...attachments, ...paths])] });
 }
@@ -517,9 +534,12 @@ export function submitDraft() {
   });
 }
 
-export function removeQueued(itemId: string) {
+/** Takes a message out of the queue and puts it back in the box, to change it or to drop it. */
+export async function removeQueued(itemId: string) {
   const { activeId } = get();
-  if (activeId) api.removeQueued(activeId, itemId).catch(report);
+  if (!activeId) return;
+  const draft = await api.removeQueued(activeId, itemId).catch(report);
+  if (draft) returnDraft(activeId, draft);
 }
 
 /** Lets the reply being written read a queued message, instead of keeping it for the next one. */
@@ -575,6 +595,15 @@ function receive(event: ServerEvent) {
       const { id, background } = event;
       const any = background.jobs.length + background.schedules.length > 0;
       return set((s) => ({ background: any ? { ...s.background, [id]: background } : omit(s.background, id) }));
+    }
+    case "cloud": {
+      const { id, chat } = event;
+      const { cloud, runs, activeId } = get();
+      const stopped = cloud[id]?.status === "working" && chat.status !== "working" && !runs[id];
+      set((s) => ({ cloud: { ...s.cloud, [id]: chat }, unread: stopped && activeId !== id ? { ...s.unread, [id]: true } : s.unread }));
+      if (chat.status === "asking" && cloud[id] && cloud[id].status !== "asking") alertUser(id, "Needs your answer on claude.ai");
+      else if (stopped) alertUser(id, chat.status === "failed" ? "Something went wrong" : "Finished");
+      return;
     }
     case "overnight":
       return set({ overnight: event.state });

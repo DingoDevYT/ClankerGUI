@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { activeChat, activeRun, goHome, startFresh, startSetUp, useApp } from "../lib/store";
 import type { ChatOptions, Conversation, Draft } from "../lib/types";
 import { useLayout } from "../styles/runtime";
+import { CloudAsks } from "./Cloud";
 import { Composer } from "./Composer";
 import { Home, NeedsYou, useGreeting } from "./Home";
 import { Mascot } from "./Mascot";
@@ -129,6 +130,7 @@ function Thread({ chat }: { chat: Conversation }) {
           ) : (
             <Perch chat={chat} />
           )}
+          <CloudAsks chat={chat} />
           <Composer placeholder="Reply" />
         </div>
       </div>

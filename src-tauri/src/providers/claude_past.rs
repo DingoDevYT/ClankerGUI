@@ -1,11 +1,13 @@
 //! Chats the owner already has with Claude Code: those in the Claude app, and those from a terminal.
+//! Chats in the cloud keep the same kind of transcript, so what reads one is used for them too.
 
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     env, fs,
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom},
+    mem,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -257,7 +259,7 @@ fn number(uuid: &str) -> u128 {
     uuid.chars().filter_map(|c| c.to_digit(16)).fold(0, |all, digit| all << 4 | u128::from(digit))
 }
 
-fn lines(file: &File) -> std::io::Result<Vec<Line>> {
+fn lines(file: impl Read) -> io::Result<Vec<Line>> {
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let (mut lines, mut bytes, mut start) = (vec![], vec![], 0);
     loop {
@@ -319,9 +321,17 @@ fn latest_branch(lines: &[Line]) -> Vec<&Line> {
 
 /// The messages of a chat, as ClankerGUI keeps them. Pictures the owner sent go into `folder`.
 pub fn messages(transcript: &Path, folder: &Path) -> Result<Vec<Value>, String> {
-    let failed = |e| format!("Could not read this chat from Claude Code: {e}");
-    let mut file = File::open(transcript).map_err(failed)?;
-    let lines = lines(&file).map_err(failed)?;
+    File::open(transcript).and_then(|file| read(file, folder)).map_err(|e| format!("Could not read this chat from Claude Code: {e}"))
+}
+
+/// The same for a transcript that is no file.
+pub fn messages_of(entries: &[Value], folder: &Path) -> Vec<Value> {
+    let text: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+    read(Cursor::new(text), folder).unwrap_or_default()
+}
+
+fn read(mut file: impl Read + Seek, folder: &Path) -> io::Result<Vec<Value>> {
+    let lines = lines(&mut file)?;
     let shown = latest_branch(&lines);
     let prompts: Vec<usize> = shown.iter().enumerate().filter(|(_, line)| line.prompt).map(|(i, _)| i).collect();
     let first = prompts.len().checked_sub(MAX_TURNS).map_or(0, |skipped| prompts[skipped]);
@@ -329,7 +339,8 @@ pub fn messages(transcript: &Path, folder: &Path) -> Result<Vec<Value>, String> 
     let mut bytes = vec![];
     for line in &shown[first..] {
         bytes.resize(line.length, 0);
-        file.seek(SeekFrom::Start(line.start)).and_then(|_| file.read_exact(&mut bytes)).map_err(failed)?;
+        file.seek(SeekFrom::Start(line.start))?;
+        file.read_exact(&mut bytes)?;
         if let Ok(line) = parse(&bytes) {
             reading.add(&line);
         }
@@ -365,43 +376,133 @@ fn reply(id: &str, parts: Value) -> Value {
     json!({ "id": id, "role": "assistant", "parts": parts, "summary": summary })
 }
 
+/// Turns the entries of a transcript into what they add to a reply.
+#[derive(Default)]
+pub struct Steps {
+    translator: Translator,
+    /// Helpers still at work.
+    helpers: HashSet<String>,
+}
+
+impl Steps {
+    /// Nothing for what somebody said.
+    pub fn read(&mut self, entry: &Value) -> Vec<ProviderEvent> {
+        let at = time_of(entry).unwrap_or_default();
+        match entry["type"].as_str().unwrap_or_default() {
+            _ if entry["isSidechain"] == true => vec![],
+            "assistant" => self.answer(entry, at),
+            "user" if !entry["toolUseResult"].is_null() => self.results(entry, at),
+            _ => words(entry).map(|(content, _)| spoken(content)).and_then(|text| self.reported(&text, at)).into_iter().collect(),
+        }
+    }
+
+    fn answer(&mut self, entry: &Value, at: i64) -> Vec<ProviderEvent> {
+        let mut events = self.translator.assistant(entry);
+        let sent = |event: &ProviderEvent| match event {
+            ProviderEvent::ToolCall { id, name, input, .. } if ["Agent", "Task"].contains(&name.as_str()) => {
+                let input = input.clone().unwrap_or_default();
+                Some(ProviderEvent::HelperStarted {
+                    id: id.clone(),
+                    name: input["description"].as_str().unwrap_or("Helper").into(),
+                    kind: input["subagent_type"].as_str().map(String::from),
+                    at,
+                })
+            }
+            _ => None,
+        };
+        let started: Vec<ProviderEvent> = events.iter().filter_map(sent).collect();
+        self.helpers.extend(started.iter().filter_map(|event| match event {
+            ProviderEvent::HelperStarted { id, .. } => Some(id.clone()),
+            _ => None,
+        }));
+        events.extend(started);
+        events
+    }
+
+    fn results(&mut self, entry: &Value, at: i64) -> Vec<ProviderEvent> {
+        let result = json!({ "message": entry["message"], "tool_use_result": entry["toolUseResult"] });
+        let mut events = vec![];
+        for mut event in self.translator.tool_results(&result) {
+            let ProviderEvent::ToolResult { id, output, is_error, media, .. } = &mut event else { continue };
+            *output = shorter(output);
+            // There can be thousands of screenshots, and the transcript already holds them.
+            media.clear();
+            if !self.helpers.contains(id) {
+                events.push(event);
+            } else if entry["toolUseResult"]["isAsync"] != true {
+                // One in the background has only been sent off, and reports back later.
+                events.extend(self.finished(id, if *is_error { "failed" } else { "completed" }, output.clone(), at));
+            }
+        }
+        events
+    }
+
+    /// A helper in the background is done.
+    fn reported(&mut self, text: &str, at: i64) -> Option<ProviderEvent> {
+        let text = text.strip_prefix("<task-notification>")?;
+        let tag = |name: &str| {
+            let (_, rest) = text.split_once(&format!("<{name}>"))?;
+            Some(rest.split_once(&format!("</{name}>"))?.0.trim())
+        };
+        let report = tag("result").or(tag("summary")).unwrap_or_default();
+        self.finished(tag("tool-use-id")?, tag("status").unwrap_or("completed"), shorter(report), at)
+    }
+
+    fn finished(&mut self, id: &str, outcome: &str, report: String, at: i64) -> Option<ProviderEvent> {
+        let known = self.helpers.remove(id);
+        known.then(|| ProviderEvent::HelperFinished { id: id.into(), outcome: outcome.into(), report, at })
+    }
+}
+
+fn time_of(entry: &Value) -> Option<i64> {
+    entry["timestamp"].as_str().and_then(milliseconds)
+}
+
+/// What an entry has somebody say, and who.
+fn words(entry: &Value) -> Option<(&Value, &Value)> {
+    let attachment = &entry["attachment"];
+    match entry["type"].as_str()? {
+        "user" if entry["toolUseResult"].is_null() => Some((&entry["message"]["content"], &entry["origin"])),
+        "attachment" if attachment["isMeta"] != true => Some((&attachment["prompt"], &attachment["origin"])),
+        _ => None,
+    }
+}
+
+fn spoken(content: &Value) -> String {
+    match content {
+        Value::Array(blocks) => {
+            let texts = blocks.iter().filter_map(|block| block["text"].as_str());
+            texts.map(clean).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n")
+        }
+        content => clean(content.as_str().unwrap_or_default()),
+    }
+}
+
 #[derive(Default)]
 struct Reading {
     messages: Vec<Value>,
-    translator: Translator,
-    /// Helpers still at work, with the message they were sent from.
-    helpers: HashMap<String, usize>,
+    steps: Steps,
+    /// The message each helper still at work was sent from.
+    places: HashMap<String, usize>,
     last: i64,
     folder: PathBuf,
 }
 
 impl Reading {
     fn add(&mut self, line: &Value) {
-        self.last = line["timestamp"].as_str().and_then(milliseconds).unwrap_or(self.last);
+        self.last = time_of(line).unwrap_or(self.last);
         let id = line["uuid"].as_str().unwrap_or_default();
-        match line["type"].as_str().unwrap_or_default() {
-            "assistant" => self.answer(id, line),
-            "user" if line["toolUseResult"].is_null() => self.said(id, &line["message"]["content"], &line["origin"]),
-            "user" => self.results(line),
-            "attachment" if line["attachment"]["isMeta"] != true => {
-                self.said(id, &line["attachment"]["prompt"], &line["attachment"]["origin"]);
-            }
-            _ => {}
+        if let Some((content, origin)) = words(line) {
+            self.said(id, content, origin);
         }
+        let events = self.steps.read(line);
+        self.apply(id, events);
     }
 
     fn said(&mut self, id: &str, content: &Value, origin: &Value) {
-        let text = match content {
-            Value::Array(blocks) => {
-                let texts = blocks.iter().filter_map(|block| block["text"].as_str());
-                texts.map(clean).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n")
-            }
-            content => clean(content.as_str().unwrap_or_default()),
-        };
-        if text.starts_with("<task-notification>") {
-            return self.reported(&text);
-        }
-        if origin["kind"].as_str().is_some_and(|kind| kind != "human") || text.starts_with("<local-command") {
+        let text = spoken(content);
+        let theirs = origin["kind"].as_str().is_none_or(|kind| kind == "human");
+        if !theirs || ["<task-notification>", "<local-command"].iter().any(|start| text.starts_with(start)) {
             return;
         }
         let pictures: Vec<PathBuf> =
@@ -409,81 +510,34 @@ impl Reading {
         if !text.is_empty() || !pictures.is_empty() {
             let parts = json!([{ "type": "text", "text": text }]);
             self.messages.push(json!({ "id": id, "role": "user", "parts": parts, "attachments": pictures }));
-            self.translator = Translator::default();
+            self.steps.translator = Translator::default();
         }
     }
 
-    fn answer(&mut self, id: &str, line: &Value) {
-        let events = self.translator.assistant(line);
-        if events.is_empty() {
-            return;
-        }
-        if self.messages.last().is_none_or(|message| message["role"] == "user") {
+    fn apply(&mut self, id: &str, events: Vec<ProviderEvent>) {
+        let ends = |event: &ProviderEvent| matches!(event, ProviderEvent::ToolResult { .. } | ProviderEvent::HelperFinished { .. });
+        if !events.iter().all(ends) && self.messages.last().is_none_or(|message| message["role"] == "user") {
             let mut reply = reply(id, json!([]));
             reply["startedAt"] = json!(self.last);
             self.messages.push(reply);
         }
-        let place = self.messages.len() - 1;
         for event in events {
+            let sent_from = match &event {
+                ProviderEvent::HelperFinished { id, .. } => self.places.remove(id),
+                _ => None,
+            };
+            let Some(place) = sent_from.or(self.messages.len().checked_sub(1)) else { return };
             apply_event(&mut self.messages[place], &event);
-            if let ProviderEvent::ToolCall { id, name, input, .. } = event
-                && ["Agent", "Task"].contains(&name.as_str())
-            {
-                let input = input.unwrap_or_default();
-                let started = ProviderEvent::HelperStarted {
-                    id: id.clone(),
-                    name: input["description"].as_str().unwrap_or("Helper").into(),
-                    kind: input["subagent_type"].as_str().map(String::from),
-                    at: self.last,
-                };
-                apply_event(&mut self.messages[place], &started);
-                self.helpers.insert(id, place);
+            if let ProviderEvent::HelperStarted { id, .. } = event {
+                self.places.insert(id, place);
             }
-        }
-    }
-
-    fn results(&mut self, line: &Value) {
-        let Some(place) = self.messages.len().checked_sub(1) else { return };
-        let result = json!({ "message": line["message"], "tool_use_result": line["toolUseResult"] });
-        for mut event in self.translator.tool_results(&result) {
-            let ProviderEvent::ToolResult { id, output, is_error, media, .. } = &mut event else { continue };
-            *output = shorter(output);
-            // There can be thousands of screenshots, and the transcript already holds them.
-            media.clear();
-            if self.helpers.contains_key(id) {
-                // One in the background has only been sent off, and reports back later.
-                if line["toolUseResult"]["isAsync"] != true {
-                    let (id, output, is_error) = (id.clone(), output.clone(), *is_error);
-                    self.finished(&id, if is_error { "failed" } else { "completed" }, output);
-                }
-                continue;
-            }
-            apply_event(&mut self.messages[place], &event);
-        }
-    }
-
-    /// A helper in the background is done.
-    fn reported(&mut self, text: &str) {
-        let tag = |name: &str| {
-            let (_, rest) = text.split_once(&format!("<{name}>"))?;
-            Some(rest.split_once(&format!("</{name}>"))?.0.trim())
-        };
-        if let Some(id) = tag("tool-use-id") {
-            let report = tag("result").or(tag("summary")).unwrap_or_default();
-            self.finished(id, tag("status").unwrap_or("completed"), shorter(report));
-        }
-    }
-
-    fn finished(&mut self, id: &str, outcome: &str, report: String) {
-        if let Some(place) = self.helpers.remove(id) {
-            let event = ProviderEvent::HelperFinished { id: id.into(), outcome: outcome.into(), report, at: self.last };
-            apply_event(&mut self.messages[place], &event);
         }
     }
 
     fn finish(mut self) -> Vec<Value> {
-        for id in self.helpers.keys().cloned().collect::<Vec<_>>() {
-            self.finished(&id, "stopped", String::new());
+        for id in mem::take(&mut self.steps.helpers) {
+            let stopped = ProviderEvent::HelperFinished { id, outcome: "stopped".into(), report: String::new(), at: self.last };
+            self.apply("", vec![stopped]);
         }
         self.messages
     }
@@ -642,6 +696,26 @@ pub mod tests {
         assert_eq!(ends, [(Some("completed"), Some("Found")), (Some("failed"), Some("Broke")), (Some("stopped"), Some(""))]);
         let helper = &chat[1]["parts"][1]["helper"];
         assert_eq!(helper["endedAt"].as_i64().unwrap() - helper["startedAt"].as_i64().unwrap(), 4_000);
+    }
+
+    #[test]
+    fn entries_can_be_followed_one_by_one() {
+        let send = json!({ "type": "tool_use", "id": "h", "name": "Agent", "input": { "description": "Look", "subagent_type": "Explore" } });
+        let note = "<task-notification><tool-use-id>h</tool-use-id><status>completed</status><result>Found</result></task-notification>";
+        let entries: Vec<Value> = [
+            said(1, 0, "Go"),
+            wrote(2, 1, send),
+            result(3, 2, "h", "Launched", json!({ "isAsync": true })),
+            wrote(4, 3, json!({ "type": "text", "text": "On it" })),
+            line(5, 4, "attachment", json!({ "attachment": { "type": "queued_command", "prompt": note, "origin": { "kind": "task-notification" } } })),
+        ]
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+        let mut steps = Steps::default();
+        let kinds = entries.iter().flat_map(|entry| steps.read(entry)).map(|event| json!(event)["type"].as_str().unwrap().to_string());
+        assert_eq!(kinds.collect::<Vec<_>>(), ["toolCall", "helperStarted", "textDelta", "helperFinished"]);
+        assert_eq!(texts(&messages_of(&entries, &folder())), ["user: Go", "assistant: On it"]);
     }
 
     #[test]

@@ -23,7 +23,7 @@ export interface Helper extends HelperInfo {
 }
 
 /** The colour that goes with a name: always the same one. */
-const tintFor = (id: string) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % TINT_COUNT;
+export const tintFor = (id: string) => [...id].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % TINT_COUNT;
 
 /** A chat's colour: the one picked for it, or else the one that goes with its id. */
 export const chatTint = ({ id, tint }: Pick<ConversationMeta, "id" | "tint">) => tint ?? tintFor(id);
@@ -95,7 +95,10 @@ function replyLook(parts: Part[], status: string | null, cwd: string | null): Lo
 export function chatLook(s: AppState, id: string): Look {
   const chat = s.open[id];
   const run = s.runs[id];
+  const cloud = s.cloud[id]?.status;
   const last = chat?.messages.at(-1);
+  if (cloud === "asking" && !run) return { form: "padlock", text: "Needs your answer on claude.ai" };
+  if (cloud === "working" && !run) return { form: "gear", text: "Working in the cloud" };
   if (run?.permissions.length) return { form: "padlock", text: "Needs your permission" };
   if (run && last) return replyLook(currentParts(chat.messages, run), run.status, chat.cwd);
   if (run) return { form: "gear", text: "Working" };

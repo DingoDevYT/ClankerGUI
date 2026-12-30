@@ -154,6 +154,7 @@ export const PARTS = {
   "chat-title": "That chat's name",
   "sidebar-bottom": "The sidebar's last row",
   account: "The account in use, or whether Claude is there, in that row",
+  "account-picture": "An account's picture or first letter, wherever it shows",
   usage: "How much of the plan is used, in that row",
   home: "The first screen",
   workshop: "Clank's workshop on it",

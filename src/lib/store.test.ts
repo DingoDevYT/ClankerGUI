@@ -5,7 +5,7 @@ import type { ConversationMeta, FetchedConversation, Message, ProviderEvent, Run
 
 let hashChanged!: () => void;
 Object.assign(globalThis, {
-  addEventListener: (_: string, listener: () => void) => (hashChanged = listener),
+  addEventListener: (name: string, listener: () => void) => name === "hashchange" && (hashChanged = listener),
   location: { hash: "", pathname: "/" },
   history: { replaceState: () => (location.hash = "") },
   matchMedia: () => new EventTarget(),
@@ -78,6 +78,7 @@ const snapshot = (patch: Partial<Snapshot> = {}): Snapshot => ({
   usage: {},
   remoteLinks: {},
   background: {},
+  cloud: {},
   totalMemory: 0,
   ...patch,
 });
@@ -231,6 +232,36 @@ test("queued messages come back only to the device they were typed on", async ()
   assert.equal(store.activeDraft(get()).text, "typing");
   server.event({ type: "queueReturned", id: "a", client: "me", draft });
   assert.deepEqual(store.activeDraft(get()), { text: "queued\n\ntyping", attachments: ["a.png"] });
+});
+
+test("a message taken out of the queue goes back in the box", async () => {
+  await openIdle("a");
+  store.editDraft({ text: "typing" });
+  const removing = store.removeQueued("q");
+  assert.equal(store.activeDraft(get()).text, "typing");
+  await answer("remove_queued", { text: "queued", attachments: ["a.png"] });
+  await removing;
+  assert.deepEqual(store.activeDraft(get()), { text: "queued\n\ntyping", attachments: ["a.png"] });
+  // One that Claude is reading already stays where it is.
+  const late = store.removeQueued("q");
+  await answer("remove_queued", null);
+  await late;
+  assert.equal(store.activeDraft(get()).text, "queued\n\ntyping");
+});
+
+test("a chat in the cloud says when it is done, and takes no files", async () => {
+  const cloud = { id: "cloud", name: "Cloud", available: true, cloud: true, modes: [] };
+  const standing = (status: "working" | "idle") => ({ status, repository: "boats", branch: null, link: "" });
+  server.snapshot(snapshot({ providers: [cloud], chats: [meta("a", { provider: "cloud" }), meta("b", { provider: "cloud" })], cloud: { b: standing("working") } }));
+  const opened = store.openChat("a");
+  await answer("get_conversation", { ...chat("a", 0), provider: "cloud" });
+  await opened;
+  server.event({ type: "cloud", id: "b", chat: standing("idle") });
+  server.event({ type: "cloud", id: "a", chat: standing("idle") });
+  assert.deepEqual([get().unread.b, get().unread.a, get().cloud.b.status], [true, undefined, "idle"]);
+  store.attach(["a.png"]);
+  assert.deepEqual([store.activeDraft(get()).attachments, get().problem], [[], "Files cannot be sent to a cloud session from here."]);
+  assert.equal(store.inCloud(get(), meta("c")), false);
 });
 
 test("a reconnect fetches the open chat again and catches up on what was missed", async () => {

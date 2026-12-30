@@ -47,7 +47,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::SendARP;
 use crate::{
     PREVIEW_CONNECTIONS, PREVIEW_CSP,
     conversation::{has_attachment, has_change},
-    hub::{Client, Hub, SendRequest},
+    hub::{Client, FRESH, Hub, SendRequest},
     read_text,
     store::{Device, RemoteChoice},
     styles::{ADDON_HEADERS, Styles},
@@ -701,7 +701,8 @@ impl Server {
                 let account = params.get("account").and_then(Value::as_str).map(String::from);
                 Ok(json!(hub.provider_catalog(&text("provider")?, &cwd, account).await?))
             }
-            "get_conversation" => Ok(json!(hub.conversation(&text("id")?)?)),
+            "get_conversation" => Ok(json!(hub.open(&text("id")?).await?)),
+            "look_in_cloud" => Ok(json!(hub.look_in_cloud(FRESH).await)),
             "send_message" => {
                 let SendRequest { conversation_id, draft, options } = arg(params, "request")?;
                 Ok(json!(hub.send(conversation_id, draft, Some(options), client.clone())?))
@@ -717,7 +718,7 @@ impl Server {
             "set_chat_options" => {
                 Ok(json!(hub.set_options(&text("conversationId")?, arg(params, "options")?, client)?))
             }
-            "rename_conversation" => Ok(json!(hub.rename(&text("id")?, text("title")?)?)),
+            "rename_conversation" => Ok(json!(hub.rename(&text("id")?, text("title")?).await?)),
             "delete_conversation" => Ok(json!(hub.delete(&text("id")?).await?)),
             "save_settings" => Ok(json!(hub.save_settings(arg(params, "settings")?, client)?)),
             "save_image" => {
@@ -731,7 +732,7 @@ impl Server {
                 hub.check_file(&path, has_attachment)?;
                 Ok(json!(hub.shelf.put(path.as_ref())))
             }
-            "pin_conversation" => Ok(json!(hub.pin(&text("id")?, arg(params, "pinned")?)?)),
+            "pin_conversation" => Ok(json!(hub.pin(&text("id")?, arg(params, "pinned")?).await?)),
             "set_chat_icon" => Ok(json!(hub.set_icon(&text("id")?, arg(params, "icon")?, arg(params, "tint")?)?)),
             "read_text_file" => {
                 let path = text("path")?;
@@ -973,7 +974,7 @@ mod tests {
         while heard.last() != Some(&json!("turnEnded")) {
             heard.push(hear_key(&mut alerts, "event").await["type"].clone());
         }
-        server.hub.rename("c", "New".into()).unwrap();
+        server.hub.rename("c", "New".into()).await.unwrap();
         while heard.last() != Some(&json!("chat")) {
             heard.push(hear_key(&mut alerts, "event").await["type"].clone());
         }

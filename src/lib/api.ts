@@ -4,6 +4,7 @@ import type {
   Catalog,
   ChatOptions,
   Decision,
+  Draft,
   FetchedConversation,
   Media,
   MorningReport,
@@ -36,6 +37,8 @@ export const api = {
   accountRemove: (id: string) => call<void>("account_remove", { id }),
 
   getConversation: (id: string) => call<FetchedConversation>("get_conversation", { id }),
+  /** Asks for news of the chats in the cloud, which otherwise comes every few minutes. */
+  lookInCloud: () => call<void>("look_in_cloud"),
   renameConversation: (id: string, title: string) => call<void>("rename_conversation", { id, title }),
   pinConversation: (id: string, pinned: boolean) => call<void>("pin_conversation", { id, pinned }),
   setChatIcon: (id: string, icon: string | null, tint: number | null) => call<void>("set_chat_icon", { id, icon, tint }),
@@ -44,7 +47,8 @@ export const api = {
     call<void>("set_chat_options", { conversationId, options }),
 
   sendMessage: (request: SendRequest) => call<void>("send_message", { request }),
-  removeQueued: (conversationId: string, itemId: string) => call<void>("remove_queued", { conversationId, itemId }),
+  /** Resolves to what the message was, or null if it is on its way already. */
+  removeQueued: (conversationId: string, itemId: string) => call<Draft | null>("remove_queued", { conversationId, itemId }),
   sendNow: (conversationId: string, itemId: string) => call<void>("send_now", { conversationId, itemId }),
   stopMessage: (conversationId: string) => call<void>("stop_message", { conversationId }),
   stopJob: (conversationId: string, jobId: string) => call<void>("stop_job", { conversationId, jobId }),

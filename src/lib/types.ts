@@ -24,6 +24,8 @@ export interface ProviderInfo {
   id: string;
   name: string;
   available: boolean;
+  /** Its chats run on its own computers and come from there. None start here. */
+  cloud: boolean;
   modes: Choice[];
 }
 
@@ -220,6 +222,8 @@ export interface Account {
   id: string;
   /** What you call it. */
   name: string;
+  /** A small picture, as a `data:` address. */
+  picture: string | null;
 }
 
 export interface AccountStatus {
@@ -255,6 +259,7 @@ export interface Settings {
   accounts: Account[];
   /** What you call Claude Code's own account. */
   ownAccount: string;
+  ownPicture: string | null;
   /** The account chats work as that have none of their own; "" is Claude Code's own. */
   account: string;
   /** How the plan's usage shows in the sidebar, and which window; null goes by the style, and by the fuller one. */
@@ -306,6 +311,8 @@ export interface Snapshot {
   remoteLinks: Record<string, string>;
   /** Jobs and schedules, for chats that have any. */
   background: Record<string, Background>;
+  /** How chats in the cloud stood when that was last heard. */
+  cloud: Record<string, CloudChat>;
   /** Physical memory in the PC, in bytes. */
   totalMemory: number;
 }
@@ -339,6 +346,18 @@ export interface Background {
   schedules: Schedule[];
   /** Nothing runs for the chat now. Its schedules start again with its next message. */
   asleep: boolean;
+  /** The account the jobs run on, whichever is in use by now. The chat stays on it until they are done. */
+  account: string;
+}
+
+/** A chat that runs on the provider's own computers, as it stands over there. */
+export interface CloudChat {
+  /** "asking" waits for an answer that can only be given on its own page. */
+  status: "idle" | "working" | "asking" | "failed";
+  repository: string | null;
+  branch: string | null;
+  /** Its page on claude.ai. */
+  link: string;
 }
 
 export type UsageLook = "ring" | "bar" | "number" | "off";
@@ -410,6 +429,7 @@ export type ServerEvent =
   | { type: "settings"; settings: Settings }
   | { type: "remoteLink"; id: string; url: string | null }
   | { type: "background"; id: string; background: Background }
+  | { type: "cloud"; id: string; chat: CloudChat }
   | { type: "overnight"; state: OvernightState | null }
   | { type: "usage"; account: string; usage: UsageWindow[] }
   | { type: "report"; report: MorningReport };

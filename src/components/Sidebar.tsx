@@ -1,12 +1,13 @@
-import { ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
+import { Archive, ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { fileName, projectFolder, stylesFolder } from "../lib/conversation";
 import { chatLook, chatTint, countHelpers, currentParts, projectColor } from "../lib/crew";
-import { deleteChat, goHome, newChat, openChat, openHelper, openSessionSettings, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
+import { deleteChat, goHome, inCloud, newChat, openChat, openHelper, openSessionSettings, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { AccountMenu } from "./Accounts";
+import { CloudGroups } from "./Cloud";
 import { ClankFace, Mascot } from "./Mascot";
 import { JobsMark } from "./Jobs";
 import { OvernightButton } from "./OvernightBar";
@@ -28,6 +29,8 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
   const remote = useApp((s) => s.remote);
   const helpers = useApp((s) => (s.runs[chat.id] ? countHelpers(currentParts(s.open[chat.id]?.messages, s.runs[chat.id])) : 0));
   const icons = useLayout("chatIcons");
+  const away = useApp((s) => inCloud(s, chat));
+  const cloud = useApp((s) => s.cloud[chat.id]);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
@@ -54,8 +57,8 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
   if (confirming) {
     return (
       <div className="flex min-h-11 items-center gap-1 rounded-xl bg-fg/10 pr-1.5 pl-3">
-        <span className="flex-1 truncate">Delete this chat?</span>
-        <button type="button" autoFocus onClick={() => deleteChat(chat.id)} className="h-6 rounded-md px-2 text-danger hover:bg-line">Delete</button>
+        <span title={away ? "Its work stops. You can bring it back on claude.ai." : undefined} className="flex-1 truncate">{away ? "Archive this session?" : "Delete this chat?"}</span>
+        <button type="button" autoFocus onClick={() => deleteChat(chat.id)} className="h-6 rounded-md px-2 text-danger hover:bg-line">{away ? "Archive" : "Delete"}</button>
         <button type="button" onClick={() => setConfirming(false)} className="h-6 rounded-md px-2 text-muted hover:bg-line">Keep</button>
       </div>
     );
@@ -64,7 +67,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
     <div data-part="chat" data-on={active || undefined} data-running={running || undefined} className={`group relative flex items-center rounded-xl pr-2 transition-colors ${active ? "bg-fg/10" : "hover:bg-fg/6"}`}>
       <button
         type="button"
-        title={look.text ? `${chat.title}\n${look.text}` : chat.title}
+        title={[chat.title, [cloud?.repository, cloud?.branch].filter(Boolean).join(" · "), look.text].filter(Boolean).join("\n")}
         aria-current={active}
         onClick={() => openChat(chat.id)}
         onDoubleClick={() => setEditing(true)}
@@ -74,6 +77,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
         {icons === "dot" && look.text && <span className={`ml-1 size-1.5 shrink-0 rounded-full bg-accent ${running ? "working-dot" : ""}`} />}
         <span data-part="chat-title" className={`truncate ${icons === "clank" ? "" : "first:pl-1"} ${active || look.text ? "font-semibold text-fg" : "text-muted"}`}>{chat.title}</span>
         <span className="sr-only">{look.text}</span>
+        {cloud?.repository && look.form !== "padlock" && <span className="ml-auto max-w-20 shrink-0 truncate text-xs text-faint group-hover:opacity-0">{cloud.repository}</span>}
         {opening && <span aria-label="Opening" className="working-dot ml-auto size-1.5 shrink-0 rounded-full bg-accent" />}
       </button>
       <JobsMark id={chat.id} />
@@ -96,7 +100,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
         triggerClass="touch-show absolute top-2 right-1.5 grid size-7 place-items-center rounded-lg bg-hover text-muted opacity-0 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
         trigger={<Icon of={Ellipsis} size={15} />}
       >
-        {!remote && (
+        {!remote && !away && (
           <MenuItem
             icon={Smartphone}
             name={link ? "Remove from Claude app" : "Control from phone"}
@@ -106,7 +110,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
         <MenuItem icon={chat.pinned ? PinOff : Pin} name={chat.pinned ? "Unpin" : "Pin"} onSelect={() => pinChat(chat.id, !chat.pinned)} />
         <MenuItem icon={SlidersHorizontal} name="Session settings" onSelect={() => openSessionSettings(chat.id)} />
         <MenuItem icon={Pencil} name="Rename" onSelect={() => setEditing(true)} />
-        <MenuItem icon={Trash2} name="Delete" danger onSelect={() => setConfirming(true)} />
+        <MenuItem icon={away ? Archive : Trash2} name={away ? "Archive" : "Delete"} danger onSelect={() => setConfirming(true)} />
       </Menu>
     </div>
   );
@@ -181,26 +185,35 @@ function Pinned({ chats }: { chats: ConversationMeta[] }) {
 
 export function Projects() {
   const all = useApp((s) => s.chats);
-  const [pinned, chats] = useMemo(() => [all.filter((c) => c.pinned), all.filter((c) => !c.pinned)], [all]);
+  const providers = useApp((s) => s.providers);
+  const [pinned, chats, cloud] = useMemo(() => {
+    const { pinned = [], here = [], cloud = [] } = Object.groupBy(all, (c) => (c.pinned ? "pinned" : inCloud({ providers }, c) ? "cloud" : "here"));
+    return [pinned, here, cloud];
+  }, [all, providers]);
+  const inTheCloud = (others: boolean) => <CloudGroups chats={cloud} others={others} row={(chat) => <ChatRow key={chat.id} chat={chat} />} />;
   // Chats arrive newest first, so projects come out in order of recent use too.
   const projects = useMemo(() => Map.groupBy(chats, (c) => stylesFolder(c.cwd) ?? projectFolder(c.cwd) ?? ""), [chats]);
   if (useLayout("chats") === "recent") {
     return (
       <>
       <Pinned chats={pinned} />
+      {inTheCloud(false)}
       <section data-part="project">
         {chats.length > 0 && <h2 data-part="project-name" className="px-2.5 pt-2 pb-1 text-xs font-medium text-faint">Recent</h2>}
         {chats.map((chat) => (
           <ChatRow key={chat.id} chat={chat} />
         ))}
       </section>
+      {inTheCloud(true)}
       </>
     );
   }
   return (
     <>
       <Pinned chats={pinned} />
+      {inTheCloud(false)}
       {[...projects].map(([cwd, group]) => <Project key={cwd} cwd={cwd} chats={group} />)}
+      {inTheCloud(true)}
     </>
   );
 }
