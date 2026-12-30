@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api } from "../lib/api";
 import { changeSettings, useApp } from "../lib/store";
+import { Switch } from "./ui";
 
 /** Claude's own Remote Control, for every chat at once. */
 export function RemoteControlSetting() {
@@ -27,17 +28,7 @@ export function RemoteControlSetting() {
         {(on || busy) && !problem && <p className="mt-1.5 text-muted">{state}</p>}
         {problem && <p role="alert" className="mt-1.5 text-danger">{problem}</p>}
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={on}
-        aria-labelledby="remote-control"
-        disabled={busy}
-        onClick={toggle}
-        className={`touch-small relative mt-0.5 flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${on ? "bg-accent" : "bg-hover"}`}
-      >
-        <span className={`size-5 rounded-full bg-white shadow-sm transition-transform ${on ? "translate-x-4" : ""}`} />
-      </button>
+      <Switch on={on} labelledBy="remote-control" disabled={busy} onChange={toggle} />
     </div>
   );
 }

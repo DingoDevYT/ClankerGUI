@@ -43,6 +43,19 @@ At the bottom left is the account in use, with its picture. Click it to change t
 - Chats move to the account in use with their next message. Nothing stops when you change: a reply that is being written, and whatever runs in the background, finishes on the account it started with.
 - To keep a chat on one account, choose **Always …** in its **⋯** menu, in the menu with the model, or as you set it up. Its picture then stands on the chat's icon. Cloud sessions always work on the account they were made with, whichever is in use.
 
+### Who sees what
+
+A chat on this PC is kept on this PC. It does not show up on claude.ai, whichever account it works as. Claude's answers do come from Anthropic, under the account in use, which keeps a copy for [30 days, or 5 years if that account allows training](https://code.claude.com/docs/en/data-usage).
+
+These are in the account itself, for everyone who can sign in to it:
+
+- Cloud sessions.
+- Chats you put in the Claude app with **Control from phone**, or with **Settings → Phone → Control chats from the Claude app**.
+- What Claude publishes to claude.ai for you, such as artifacts, and whatever it does through that account's connectors, such as its Google Drive.
+- How much of the plan is used.
+
+If an account is shared or belongs to work, switch on **Keep my other chats off it** in **Settings → Accounts**. It can then never be the one in use, and only its cloud sessions and the chats you assign to it use it.
+
 ## Usage
 
 The ring beside the account shows how much of the plan is used: the five hours or the week, whichever is fuller. **Settings → General** changes it to a bar or a number, or hides it. Under a reply stands about how much of the plan it took, once ClankerGUI has measured what your plan holds.

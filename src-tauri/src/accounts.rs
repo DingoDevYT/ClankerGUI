@@ -25,7 +25,8 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(15 * 60);
 
 /// An account besides Claude Code's own.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct Account {
     pub id: String,
     /// What the owner calls it.
@@ -33,6 +34,9 @@ pub struct Account {
     /// A small picture of it, as a `data:` address.
     #[serde(default)]
     pub picture: Option<String>,
+    /// It may never be the one in use, so no chat works as it that was not given to it.
+    #[serde(default)]
+    pub only_assigned: bool,
 }
 
 #[derive(Serialize, Default, Debug, PartialEq)]

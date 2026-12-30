@@ -1382,6 +1382,7 @@ impl Hub {
             }
             _ => wanted,
         };
+        let settings = Settings { account: in_use(&settings), ..settings };
         self.store.save_settings(&settings)?;
         pace::apply(&settings, None);
         state.emit(ServerEvent::Settings { settings });
@@ -1455,7 +1456,7 @@ impl Hub {
 
     /// The one that is in use.
     pub fn account(&self) -> String {
-        self.store.settings().map(|settings| known_account(&settings, &settings.account)).unwrap_or_default()
+        self.store.settings().map(|settings| in_use(&settings)).unwrap_or_default()
     }
 
     /// Changing accounts never ends what a chat left running: it moves over once that is done.
@@ -1463,7 +1464,7 @@ impl Hub {
         let settings = self.store.settings().unwrap_or_default();
         let busy = state.background.get(&meta.id).filter(|background| !background.jobs.is_empty());
         let account = busy.map(|background| &background.account).or(meta.account.as_ref());
-        known_account(&settings, account.unwrap_or(&settings.account))
+        account.map_or_else(|| in_use(&settings), |account| known_account(&settings, account))
     }
 
     /// The account a chat works as: right now, if it is writing a reply, or else from the next message on.
@@ -1490,7 +1491,7 @@ impl Hub {
     /// Makes room for another account, which still has to sign in.
     pub fn add_account(&self, name: &str) -> Result<String, String> {
         let id = random::<8>();
-        self.change_settings(|settings| settings.accounts.push(Account { id: id.clone(), name: name.trim().into(), picture: None }))?;
+        self.change_settings(|settings| settings.accounts.push(Account { id: id.clone(), name: name.trim().into(), ..Default::default() }))?;
         Ok(id)
     }
 
@@ -1539,7 +1540,7 @@ impl Hub {
 
     pub async fn provider_catalog(&self, provider: &str, cwd: &str, account: Option<String>) -> Result<Catalog, String> {
         let mut settings = self.store.settings()?;
-        settings.account = known_account(&settings, account.as_ref().unwrap_or(&settings.account));
+        settings.account = account.map_or_else(|| in_use(&settings), |account| known_account(&settings, &account));
         let folder = if Path::new(cwd).is_dir() { Path::new(cwd) } else { &self.workspace };
         self.registry.get(provider)?.catalog(&settings, folder).await
     }
@@ -1687,6 +1688,12 @@ fn news(chat: &Conversation, message: &str) -> Option<String> {
 /// An account that was removed counts as Claude Code's own.
 fn known_account(settings: &Settings, id: &str) -> String {
     settings.accounts.iter().find(|account| account.id == id).map(|account| account.id.clone()).unwrap_or_default()
+}
+
+/// The account that chats without one of their own work as.
+fn in_use(settings: &Settings) -> String {
+    let free = |account: &&Account| account.id == settings.account && !account.only_assigned;
+    settings.accounts.iter().find(free).map_or(OWN.into(), |account| account.id.clone())
 }
 
 fn user_message(Draft { text, attachments }: &Draft) -> Value {
@@ -2108,7 +2115,7 @@ pub mod tests {
         let account = |hub: &Hub| hub.request(&hub.state.lock().unwrap(), &hub.store.get("c").unwrap().meta).account;
         assert_eq!((account(&hub), hub.account()), (OWN.into(), OWN.into()));
         let work = hub.add_account(" Work ").unwrap();
-        assert_eq!(hub.store.settings().unwrap().accounts, [Account { id: work.clone(), name: "Work".into(), picture: None }]);
+        assert_eq!(hub.store.settings().unwrap().accounts, [Account { id: work.clone(), name: "Work".into(), ..Default::default() }]);
 
         // A phone can change over, but only to an account that is there.
         let using = |account: &str| Settings { account: account.into(), provider: "fake".into(), ..hub.store.settings().unwrap() };
@@ -2130,6 +2137,17 @@ pub mod tests {
         background.jobs.clear();
         hub.state.lock().unwrap().set_background(&hub.store, "c", background);
         assert_eq!(account(&hub), work);
+
+        // Kept for what is given to it, it cannot be the one in use, not even by mistake.
+        let mut kept = using(&work);
+        kept.accounts[0].only_assigned = true;
+        for client in [Client::Desktop, phone("p")] {
+            hub.save_settings(kept.clone(), &client).unwrap();
+            assert_eq!((account(&hub), hub.account()), (work.clone(), OWN.into()));
+        }
+        hub.set_options("c", options(), &Client::Desktop).unwrap();
+        assert_eq!(account(&hub), OWN);
+        hub.set_options("c", with(&work), &Client::Desktop).unwrap();
 
         // Once it is removed, nothing uses it any more. There is no Claude here to sign it out with.
         let _ = hub.remove_account(&work).await;

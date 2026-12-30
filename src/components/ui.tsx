@@ -154,6 +154,29 @@ export const MenuLabel = ({ children }: { children: ReactNode }) => (
   <div className="px-2.5 pt-1.5 pb-1 text-xs text-faint">{children}</div>
 );
 
+interface SwitchProps {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  labelledBy: string;
+  disabled?: boolean;
+}
+
+export function Switch({ on, onChange, labelledBy, disabled }: SwitchProps) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-labelledby={labelledBy}
+      disabled={disabled}
+      onClick={() => onChange(!on)}
+      className={`touch-small relative mt-0.5 flex h-6 w-10 shrink-0 items-center rounded-full p-0.5 transition-colors ${on ? "bg-accent" : "bg-hover"}`}
+    >
+      <span className={`size-5 rounded-full bg-white shadow-sm transition-transform ${on ? "translate-x-4" : ""}`} />
+    </button>
+  );
+}
+
 interface SegmentsProps<T extends string> {
   options: readonly (readonly [T, string])[];
   value: T;

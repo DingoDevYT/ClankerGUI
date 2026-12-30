@@ -237,6 +237,8 @@ export interface Account {
   name: string;
   /** A small picture, as a `data:` address. */
   picture: string | null;
+  /** It can never be the one in use, so only its cloud sessions and chats given to it work as it. */
+  onlyAssigned?: boolean;
 }
 
 export interface AccountStatus {

@@ -6,7 +6,7 @@ import { squarePicture } from "../lib/pictures";
 import { changeSettings, readUsage, useApp } from "../lib/store";
 import type { Account, AccountStatus, UsageWindow } from "../lib/types";
 import { Avatar } from "./Avatar";
-import { Button, Icon, Menu, MenuItem, MenuLabel } from "./ui";
+import { Button, Icon, Menu, MenuItem, MenuLabel, Switch } from "./ui";
 import { UsageBars } from "./Usage";
 
 const MOVING = "Chats move over with their next message. Nothing stops: whatever is running finishes on the account it started with.";
@@ -87,8 +87,21 @@ function Choices({ usage }: { usage: Record<string, UsageWindow[]> }) {
   return (
     <>
       <MenuLabel>Work as</MenuLabel>
-      {all.map(({ id, name }) => (
-        <MenuItem key={id} icon={<Avatar account={id} size={30} />} name={name} description={!!usage[id]?.length && <UsageBars usage={usage[id]} brief />} checked={id === settings.account} onSelect={() => changeSettings({ account: id })} />
+      {all.map(({ id, name, onlyAssigned }) => (
+        <MenuItem
+          key={id}
+          icon={<Avatar account={id} size={30} />}
+          name={name}
+          disabled={onlyAssigned}
+          description={
+            <>
+              {onlyAssigned && "Only what you assign to it"}
+              {!!usage[id]?.length && <UsageBars usage={usage[id]} brief />}
+            </>
+          }
+          checked={id === settings.account}
+          onSelect={() => changeSettings({ account: id })}
+        />
       ))}
       <p className="px-2.5 pt-1 pb-2 text-xs text-faint">{MOVING}</p>
     </>
@@ -107,7 +120,7 @@ interface CardProps {
   onProblem: (problem: unknown) => void;
 }
 
-function Card({ account: { id, name, picture }, status, busy, onSignIn, onRemove, onProblem }: CardProps) {
+function Card({ account: { id, name, picture, onlyAssigned = false }, status, busy, onSignIn, onRemove, onProblem }: CardProps) {
   const settings = useApp((s) => s.settings);
   const usage = useApp((s) => s.usage[id]);
   const [removing, setRemoving] = useState(false);
@@ -155,9 +168,18 @@ function Card({ account: { id, name, picture }, status, busy, onSignIn, onRemove
           )}
         </div>
       </div>
+      {id !== OWN && (
+        <div className="mt-2.5 flex items-start justify-between gap-4 pr-1 pl-[4.5rem]">
+          <div>
+            <div id={`only-${id}`} className="text-[0.8125rem] font-semibold">Keep my other chats off it</div>
+            <p className="text-xs text-muted">Only its cloud sessions, and chats you assign to it, use this account.</p>
+          </div>
+          <Switch on={onlyAssigned} labelledBy={`only-${id}`} onChange={(on) => change({ onlyAssigned: on })} />
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap gap-2 pl-16 empty:hidden">
         {status && !status.signedIn && <Button kind="solid" disabled={busy} onClick={onSignIn}>{busy ? "Waiting…" : "Sign in"}</Button>}
-        {status?.signedIn && settings.account !== id && <Button onClick={() => changeSettings({ account: id })}>Use this one</Button>}
+        {status?.signedIn && settings.account !== id && !onlyAssigned && <Button onClick={() => changeSettings({ account: id })}>Use this one</Button>}
         {picture && <Button kind="quiet" onClick={() => change({ picture: null })}>Remove picture</Button>}
         {id !== OWN &&
           (removing ? (
