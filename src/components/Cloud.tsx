@@ -78,6 +78,8 @@ export function CloudGroups({ chats, others, row }: { chats: ConversationMeta[];
 /** Below the message box of a cloud session, where other chats have their choices: those are made over there. */
 export function CloudPlace({ chat }: { chat: ConversationMeta }) {
   const cloud = useApp((s) => s.cloud[chat.id]);
+  const settings = useApp((s) => s.settings);
+  const owner = settings.accounts.length > 0 && accountName(settings, chat.account ?? OWN);
   // It may go on from elsewhere, such as claude.ai.
   useEffect(() => {
     const timer = setInterval(() => document.hasFocus() && api.lookInCloud().catch(() => {}), LOOK_EVERY);
@@ -88,11 +90,13 @@ export function CloudPlace({ chat }: { chat: ConversationMeta }) {
     <button
       type="button"
       disabled={!cloud}
-      title={`This runs in Claude's cloud, not on this PC.${where ? `\n${where}` : ""}\nClick to open it on claude.ai`}
+      title={`This runs in Claude's cloud, not on this PC.${owner ? ` It always works on ${owner}, the account it belongs to.` : ""}${where ? `\n${where}` : ""}\nClick to open it on claude.ai`}
       onClick={() => openLink(cloud.link)}
       className="flex h-7 min-w-0 items-center gap-1.5 rounded-lg px-2 text-[0.8125rem] text-muted hover:bg-hover hover:text-fg"
     >
       <Icon of={Cloud} size={14} />
+      {owner && <Avatar account={chat.account ?? OWN} size={16} />}
+      {owner && <span className="max-w-32 shrink-0 truncate font-semibold">{owner}</span>}
       <span className="truncate">{where || "In the cloud"}</span>
       <Icon of={ExternalLink} size={12} className="text-faint" />
     </button>

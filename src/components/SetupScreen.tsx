@@ -9,7 +9,7 @@ import { Attachment } from "./Attachment";
 import { LoadoutBar } from "./LoadoutBar";
 import { Mascot } from "./Mascot";
 import { ModelMenu, modelText } from "./ModelMenu";
-import { CARD, JobPicker, Know, Permissions, Push, Question, SkillsAndTools } from "./SetupParts";
+import { AccountQuestion, CARD, JobPicker, Know, Permissions, Push, Question, SkillsAndTools } from "./SetupParts";
 import { Icon, Menu } from "./ui";
 
 function Stage({ choices, goal, onGoal, onEnter }: { choices: Choices; goal: string; onGoal: (goal: string) => void; onEnter: () => void }) {
@@ -109,13 +109,14 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads }: Props) {
   const ready = useApp((s) => s.status?.ready);
   const [choices, setChoices] = useState<Choices>({ cwd, pace: settings.pace, model: settings.model, effort: settings.effort, setup: BLANK });
   const { setup } = choices;
-  const folder = { ...settings, setup: null, cwd: choices.cwd, account: null };
+  const [account, setAccount] = useState<string | null>(null);
+  const folder = { ...settings, setup: null, cwd: choices.cwd, account };
   const catalog = useApp((s) => catalogFor(s, folder));
   const [basis, setBasis] = useState<Catalog | null>(null);
 
   useEffect(() => {
     loadCatalog(folder);
-  }, [choices.cwd, settings.account, ready]);
+  }, [choices.cwd, account, settings.account, ready]);
   // Skills and tools can arrive after a job was picked, and differ between folders.
   if (catalog && catalog !== basis) {
     setBasis(catalog);
@@ -133,7 +134,7 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads }: Props) {
     const { model, effort } = choices;
     // The next chat starts out with the same model, as it does when it is changed inside a chat.
     changeSettings({ model, effort, ...(setup.skills.length && { recentSkills }) });
-    onStart(toOptions(choices, settings, catalog), { text: setup.goal.trim(), attachments: activeDraft(useApp.getState()).attachments });
+    onStart({ ...toOptions(choices, settings, catalog), account }, { text: setup.goal.trim(), attachments: activeDraft(useApp.getState()).attachments });
   };
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
@@ -167,6 +168,7 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads }: Props) {
             <Question title="What is it allowed to do?">
               <Permissions can={setup.can} onChange={(can) => changeSetup({ can })} />
             </Question>
+            <AccountQuestion account={account} onPick={setAccount} />
             <Question title="Which model, and how hard should it think?">
               <Menu
                 label="Model and effort"

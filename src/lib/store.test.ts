@@ -288,6 +288,18 @@ test("options are kept per chat and remembered, except bypass", async () => {
   assert.equal(get().fresh.pace, "blitz");
 });
 
+test("a new chat can be kept on one account from its first message", async () => {
+  server.snapshot(snapshot());
+  store.startFresh();
+  store.setOptions({ account: "work" });
+  store.editDraft({ text: "Hello" });
+  store.submitDraft();
+  const { conversationId, options } = sent("send_message")[0].params.request;
+  assert.deepEqual([options.account, get().open[conversationId].account], ["work", "work"]);
+  store.newChat();
+  assert.equal(get().fresh.account, null);
+});
+
 test("losing access forgets the chats", async () => {
   await openIdle("a");
   server.link("unpaired");

@@ -1,6 +1,5 @@
 import { ChevronDown, Play, Search, Volume2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { accountName, accountsOf } from "../lib/accounts";
 import { api, mediaUrl } from "../lib/api";
 import { chatTint } from "../lib/crew";
 import { type Found, listMedia, searchMedia } from "../lib/media";
@@ -14,9 +13,9 @@ import { Mascot } from "./Mascot";
 import { Viewer } from "./Media";
 import { ModelMenu, modelText } from "./ModelMenu";
 import { ModeItems } from "./Pickers";
-import { CARD, JobPicker, Know, Permissions, Push, Question, SkillsAndTools } from "./SetupParts";
+import { AccountQuestion, CARD, JobPicker, Know, Permissions, Push, Question, SkillsAndTools } from "./SetupParts";
 import { inSafety } from "./StyleSlot";
-import { Button, Icon, IconButton, Menu, MenuItem, Segments } from "./ui";
+import { Button, Icon, IconButton, Menu, Segments } from "./ui";
 
 const TABS = [["setup", "Setup"], ["icon", "Icon"], ["media", "Media"]] as const;
 type Tab = (typeof TABS)[number][0];
@@ -52,7 +51,6 @@ function SetupTab({ chat }: { chat: ConversationMeta }) {
   const ready = useApp((s) => s.status?.ready);
   const catalog = useApp((s) => catalogFor(s, chat));
   const settings = useApp((s) => s.settings);
-  const accounts = accountsOf(settings);
   const modes = useApp((s) => s.providers.find((p) => p.id === provider)?.modes) ?? [];
   useEffect(() => {
     loadCatalog(chat);
@@ -89,16 +87,7 @@ function SetupTab({ chat }: { chat: ConversationMeta }) {
         {mode !== "manual" && <p className="mx-1 mb-2 text-[0.8125rem] text-faint">This goes before “Ask” below, so fewer things ask. “No” always holds.</p>}
         <Permissions can={setup.can} onChange={(can) => change({ can })} />
       </Question>
-      {accounts.length > 1 && (
-        <Question title="Which account does it work on?">
-          <Menu label="Account for this chat" place="bottom span-right" triggerClass={PICKER} trigger={<>{chat.account === null ? `The one in use, now ${accountName(settings, settings.account)}` : `Always ${accountName(settings, chat.account)}`}<Icon of={ChevronDown} className="text-faint" /></>}>
-            <MenuItem name="The one in use" description="Changes along with the sidebar" checked={chat.account === null} onSelect={() => changeOptions(id, { account: null })} />
-            {accounts.map((account) => (
-              <MenuItem key={account.id} name={`Always ${account.name}`} checked={chat.account === account.id} onSelect={() => changeOptions(id, { account: account.id })} />
-            ))}
-          </Menu>
-        </Question>
-      )}
+      <AccountQuestion account={chat.account} onPick={(account) => changeOptions(id, { account })} />
       <Question title="Which model, and how hard should it think?">
         <Menu label="Model and effort" place="bottom span-right" triggerClass={PICKER} trigger={<>{modelText(catalog?.models, { model, effort })}<Icon of={ChevronDown} className="text-faint" /></>}>
           <ModelMenu models={catalog?.models} model={model} effort={effort} onChange={(patch) => changeOptions(id, patch)} />

@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use super::{
-    claude_extensions::{self, CHROME}, Background, BackgroundJob, BackgroundSink, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
+    claude_extensions::{self, CHROME}, claude_past::clean, Background, BackgroundJob, BackgroundSink, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
     Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Schedule, Turn, TurnControl,
     TurnRequest, TurnSummary,
 };
@@ -534,7 +534,7 @@ fn outside_prompt(message: &Value) -> Option<String> {
         return None;
     }
     let text = match message["origin"]["kind"].as_str() {
-        Some("human") | None => content_text(&message["message"]["content"]),
+        Some("human") | None => clean(&content_text(&message["message"]["content"])),
         Some("peer") => message["origin"]["body"].as_str()?.to_string(),
         Some(_) => return None,
     };
@@ -1153,6 +1153,8 @@ async fn drive(
     // Messages sent in between that Claude has not read yet, and how long to wait for that.
     let mut unheard: HashSet<String> = HashSet::new();
     let mut settle_at: Option<Instant> = None;
+    // Whether what this turn is about has yet to be read. Until then Claude may be busy with something else.
+    let mut unread = false;
     // Claude counts for as long as its process runs.
     let spent_before = session.spent;
     let mut cost = None;
@@ -1235,7 +1237,11 @@ async fn drive(
                     give_up_at.get_or_insert_with(|| Instant::now() + STOP_GRACE);
                 }
                 "control_request" => session.echo(&said["request"]),
-                "user" if again => unheard.extend(said["uuid"].as_str().map(String::from)),
+                "user" => match said["uuid"].as_str() {
+                    None => unread = true,
+                    Some(id) if again => _ = unheard.insert(id.into()),
+                    Some(_) => {}
+                },
                 _ => {}
             }
             continue;
@@ -1259,6 +1265,12 @@ async fn drive(
             let own = said.filter_map(|block| block["text"].as_str()).filter(|text| *text != CUT_IN);
             let text = own.collect::<Vec<_>>().join("\n\n");
             events(ProviderEvent::Heard { id: id.into(), text });
+        }
+        let about_job = message["origin"]["kind"] == "task-notification";
+        unread &= message["isReplay"] != true || about_job;
+        // Claude took in first how a background job ended. The answer to this turn comes after that.
+        if message["type"] == "result" && about_job && unread && !stopping {
+            continue;
         }
         let answer = &message["response"];
         if answer["request_id"] == "mode" && answer["subtype"] == "error" {
@@ -1683,6 +1695,10 @@ mod tests {
         assert_eq!(said(Value::Null, json!([{ "type": "text", "text": "from the app" }])).as_deref(), Some("from the app"));
         assert_eq!(said(json!({ "kind": "peer", "body": "hello" }), json!("<wrapped>hello")).as_deref(), Some("hello"));
         assert_eq!(said(json!({ "kind": "task-notification" }), json!("build finished")), None);
+        let noted = json!([{ "type": "text", "text": "<system-reminder>
+Rules
+</system-reminder>" }, { "type": "text", "text": "fix it" }]);
+        assert_eq!(said(Value::Null, noted).as_deref(), Some("fix it"), "what the app told Claude is not shown");
     }
 
     #[test]

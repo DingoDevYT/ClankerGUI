@@ -67,6 +67,19 @@ export function AccountMenu() {
   );
 }
 
+/** Which account one chat works on, for any menu. Null is the one in use. */
+export function AccountItems({ account, onPick }: { account: string | null; onPick: (account: string | null) => void }) {
+  const settings = useApp((s) => s.settings);
+  return (
+    <>
+      <MenuItem name="The one in use" description={`Now ${accountName(settings, settings.account)}`} checked={account === null} onSelect={() => onPick(null)} />
+      {accountsOf(settings).map(({ id, name }) => (
+        <MenuItem key={id} icon={<Avatar account={id} size={20} />} name={`Always ${name}`} checked={account === id} onSelect={() => onPick(id)} />
+      ))}
+    </>
+  );
+}
+
 /** Only drawn while the menu is open, which is when every account's usage is worth asking for. */
 function Choices({ usage }: { usage: Record<string, UsageWindow[]> }) {
   const settings = useApp((s) => s.settings);
@@ -184,7 +197,7 @@ export function Accounts() {
   return (
     <>
       <p className="text-muted">
-        Sign in to more than one Claude account and change between them with one click, at the bottom of the sidebar. Give each a name and a picture to tell them apart. {MOVING} In a chat's session settings you can keep it on one account.
+        Sign in to more than one Claude account and change between them with one click, at the bottom of the sidebar. Give each a name and a picture to tell them apart. {MOVING} To keep a chat on one account, pick that in its ⋯ menu.
       </p>
       <ul className="flex flex-col gap-2.5">
         {accountsOf(settings).map((account) => (

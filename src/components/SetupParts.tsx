@@ -1,12 +1,15 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check, File, Folder, FolderOpen, type LucideIcon, MessageSquare, Moon, Plus, StickyNote, X, Zap } from "lucide-react";
+import { Check, ChevronDown, File, Folder, FolderOpen, type LucideIcon, MessageSquare, Moon, Plus, StickyNote, X, Zap } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
+import { accountName } from "../lib/accounts";
 import { fileName, folderName, projectFolder, recentFolders } from "../lib/conversation";
 import { addFiles } from "../lib/paste";
 import { pickFolder } from "../lib/platform";
 import { type Choices, findSkills, honestNote, type Job, JOBS, listSkills, shortName, suggest, toggleTool, toolName } from "../lib/setup";
 import { useApp } from "../lib/store";
 import type { Catalog, ChatSetup, Leave, PaceId } from "../lib/types";
+import { AccountItems } from "./Accounts";
+import { Avatar } from "./Avatar";
 import { Mascot } from "./Mascot";
 import { SetupPicker } from "./SetupPicker";
 import { Icon, Menu, MenuItem } from "./ui";
@@ -34,6 +37,30 @@ const PACES: { id: PaceId; name: string; icon?: LucideIcon }[] = [
   { id: "balanced", name: "Balanced" },
   { id: "blitz", name: "Blitz", icon: Zap },
 ];
+
+/** Only asked when there is more than one. */
+export function AccountQuestion({ account, onPick }: { account: string | null; onPick: (account: string | null) => void }) {
+  const settings = useApp((s) => s.settings);
+  if (!settings.accounts.length) return null;
+  return (
+    <Question title="Which account does it work on?">
+      <Menu
+        label="Account for this chat"
+        place="bottom span-right"
+        triggerClass={`${CARD} flex h-[3.375rem] w-full items-center gap-2.5 px-4 text-[0.96875rem] font-semibold hover:bg-hover`}
+        trigger={
+          <>
+            <Avatar account={account ?? settings.account} size={24} />
+            <span className="flex-1 truncate text-left">{account === null ? `The one in use, now ${accountName(settings, settings.account)}` : `Always ${accountName(settings, account)}`}</span>
+            <Icon of={ChevronDown} className="text-faint" />
+          </>
+        }
+      >
+        <AccountItems account={account} onPick={onPick} />
+      </Menu>
+    </Question>
+  );
+}
 
 export function Question({ title, children }: { title: string; children: ReactNode }) {
   const id = useId();

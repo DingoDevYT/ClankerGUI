@@ -551,7 +551,7 @@ fn shorter(text: &str) -> String {
 }
 
 /// What the owner typed, without what the app put around it.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     let mut text = text.to_string();
     while let Some(start) = text.find("<system-reminder>") {
         let end = text[start..].find("</system-reminder>").map_or(text.len(), |end| start + end + "</system-reminder>".len());

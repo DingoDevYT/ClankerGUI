@@ -40,7 +40,7 @@ At the bottom left is the account in use, with its picture. Click it to change t
 - Each account signs in once, through Claude Code itself. After that, changing takes one click.
 - **Settings → Accounts** has the name and picture of each. Click the picture to choose one.
 - Chats move to the account in use with their next message. Nothing stops when you change: a reply that is being written, and whatever runs in the background, finishes on the account it started with.
-- In a chat's session settings you can keep it on one account.
+- To keep a chat on one account, choose **Always …** in its **⋯** menu, in the menu with the model, or as you set it up. Its picture then stands on the chat's icon. Cloud sessions always work on the account they were made with, whichever is in use.
 
 ## Usage
 

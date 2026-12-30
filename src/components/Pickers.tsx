@@ -4,6 +4,8 @@ import { fileName, folderName, projectFolder, recentFolders } from "../lib/conve
 import { pickFolder, showFolder } from "../lib/platform";
 import { activeCatalog, activeChat, chatOptions, inCloud, setOptions, useApp } from "../lib/store";
 import type { Choice, PaceId } from "../lib/types";
+import { AccountItems } from "./Accounts";
+import { Avatar } from "./Avatar";
 import { ModelMenu, modelText } from "./ModelMenu";
 import { Icon, Menu, MenuItem, MenuLabel } from "./ui";
 
@@ -90,23 +92,30 @@ export function ModelPicker({ header = false }: { header?: boolean }) {
   const providers = useApp((s) => s.providers);
   const background = useApp((s) => (s.activeId ? s.background[s.activeId] : undefined));
   // With one account there is nothing to tell apart, so it says what answers instead of who pays.
-  const through = settings.accounts.length ? accountName(settings, accountOf(settings, options, background)) : (providers.find((p) => p.id === provider)?.name ?? provider);
+  const several = settings.accounts.length > 0;
+  const account = accountOf(settings, options, background);
+  const through = several ? accountName(settings, account) : (providers.find((p) => p.id === provider)?.name ?? provider);
   const models = useApp(activeCatalog)?.models;
   const planned = providers.filter((p) => !p.available);
   if (inCloud({ providers }, options)) return null;
   return (
     <Menu
-      label="Model and effort for this chat"
+      label={several ? `Model and account for this chat, now on ${through}` : "Model and effort for this chat"}
       place={header ? "bottom span-right" : "top span-left"}
       triggerClass={header ? "flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-base font-semibold hover:bg-hover" : CHIP}
       trigger={
-        <span className="truncate">
-          {!header && <span className="hidden @2xl:inline">{through} · </span>}
-          {modelText(models, { model, effort })}
-          {header && <ChevronDown size={15} className="ml-1 inline text-faint" aria-hidden />}
-        </span>
+        <>
+          {several && <Avatar account={account} size={16} />}
+          <span className="truncate">
+            {!header && <span className="hidden @2xl:inline">{through} · </span>}
+            {modelText(models, { model, effort })}
+            {header && <ChevronDown size={15} className="ml-1 inline text-faint" aria-hidden />}
+          </span>
+        </>
       }
     >
+      {several && <MenuLabel>Account for this chat</MenuLabel>}
+      {several && <AccountItems account={options.account} onPick={(account) => setOptions({ account })} />}
       <ModelMenu models={models} model={model} effort={effort} onChange={setOptions} />
       {planned.length > 0 && <MenuLabel>Other providers</MenuLabel>}
       {planned.map((p) => (

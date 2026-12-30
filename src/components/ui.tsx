@@ -108,7 +108,7 @@ export function Menu({ trigger, label, triggerClass = "", place = "top span-righ
           if (isOpen) (items.querySelector<HTMLElement>('[aria-checked="true"]') ?? items.querySelector("button"))?.focus();
         }}
         style={{ positionArea: place, positionTryFallbacks: "flip-block, flip-inline, flip-block flip-inline" } as object}
-        className={`my-1.5 max-h-96 overflow-y-auto rounded-2xl border border-line bg-surface p-1.5 text-fg shadow-float ${width}`}
+        className={`my-1.5 max-h-[min(34rem,70dvh)] overflow-y-auto rounded-2xl border border-line bg-surface p-1.5 text-fg shadow-float ${width}`}
       >
         {open && children}
       </div>

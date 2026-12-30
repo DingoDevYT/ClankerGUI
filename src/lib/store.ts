@@ -517,7 +517,7 @@ export function submitDraft() {
   const options = pickOptions(chatOptions(state));
   if (!state.runs[id]) {
     const title = draft.text.split("\n")[0] || "New chat";
-    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, account: null, messages: [], seq: 0 };
+    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, messages: [], seq: 0 };
     // Named after the chat, so `advance` can swap this stand-in for the real message.
     const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
     set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
