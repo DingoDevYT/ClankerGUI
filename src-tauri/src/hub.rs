@@ -1019,17 +1019,14 @@ impl Hub {
     pub fn media(&self, id: &str, latest: bool) -> Result<HashMap<String, Vec<Media>>, String> {
         let pick = |chat: &Conversation| {
             let replies = chat.messages.iter().rev().filter(|m| m["role"] == "assistant");
-            let replies: Vec<Value> = replies.take(if latest { LATEST } else { usize::MAX }).cloned().collect();
+            let mut replies: Vec<Value> = replies.take(if latest { LATEST } else { usize::MAX }).cloned().collect();
+            replies.reverse();
             (chat.meta.cwd.clone(), replies)
         };
         let running = self.state.lock().unwrap().runs.get(id).map(|run| pick(&run.chat));
         let (cwd, replies) = running.map_or_else(|| self.store.get(id).map(|chat| pick(&chat)), Ok)?;
         let cwd = cwd.filter(|c| !c.is_empty()).map_or_else(|| self.workspace.clone(), PathBuf::from);
-        let mut files = Lookup::new(cwd);
-        let media = replies.iter().map(|m| {
-            (m["id"].as_str().unwrap_or_default().into(), media::in_reply(m, &mut files, &self.shelf))
-        });
-        Ok(media.filter(|(_, media)| !media.is_empty()).collect())
+        Ok(media::in_replies(&replies, &mut Lookup::new(cwd), &self.shelf))
     }
 
     /// Keeps a page for showing in a frame, and returns its id.
@@ -1557,7 +1554,7 @@ pub mod tests {
         hub.remove_queued("c", &ids[0]);
         until(&mut events, |e| matches!(e, ServerEvent::TurnStarted { user: Some(user), .. } if user["parts"][0]["text"] == "one")).await;
         assert_eq!(queue(&hub).len(), 2);
-        assert_eq!(hub.chats().unwrap()[0].1, true);
+        assert!(hub.chats().unwrap()[0].1);
 
         // A mode picked meanwhile reaches the reply too.
         hub.set_options("c", ChatOptions { mode: "acceptEdits".into(), ..options() }, &Client::Desktop).unwrap();

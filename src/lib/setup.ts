@@ -46,7 +46,7 @@ const NOT_SKILLS = new Set(
 export const listSkills = (catalog?: Catalog) => catalog?.commands.filter((c) => !NOT_SKILLS.has(c.id)) ?? [];
 export const shortName = (id: string) => id.split(":").at(-1)!;
 /** "claude.ai Gmail" is Gmail, "plugin:graphify:graphify" is graphify and "Roblox_Studio" gets its space. */
-export const toolName = (id: string) => [...new Set(id.replace(/^claude\.ai |^plugin:/, "").split(/[:_]/))].join(" ");
+export const toolName = (id: string) => id === "claude-in-chrome" ? "Chrome" : [...new Set(id.replace(/^claude\.ai |^plugin:/, "").split(/[:_]/))].join(" ");
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 

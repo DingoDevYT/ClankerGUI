@@ -70,7 +70,7 @@ export function describeTool(name: string, input: ToolInput | null, cwd: string 
       return { icon: ListChecks, form: "star", doing: "Sharing a plan", did: "Shared a plan", target: "" };
   }
   const [, server, tool] = name.match(/^mcp__(.+?)__(.+)$/) ?? [];
-  const label = (s: string) => s.replace(/_/g, " ");
+  const label = (s: string) => (s === "claude-in-chrome" ? "Chrome" : s.replace(/_/g, " "));
   if (!tool) return { icon: Plug, form: "gear", doing: "Using", did: "Used", target: label(name) };
   const game = GAME_TOOLS.test(server);
   const target = `${label(server)}: ${label(tool)}`;

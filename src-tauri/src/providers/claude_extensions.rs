@@ -57,6 +57,25 @@ struct Choices {
     user_config: Map<String, Value>,
 }
 
+/// What Claude Code calls the tools that work in the owner's own Chrome.
+pub const CHROME: &str = "claude-in-chrome";
+
+/// Whether the owner has Claude in Chrome on for every session. Claude Code only looks at this
+/// in a terminal, so chats here have to ask for it.
+pub fn chrome() -> bool {
+    let folder = env::var_os("CLAUDE_CONFIG_DIR").or_else(|| env::var_os("USERPROFILE"));
+    folder.and_then(|folder| fs::read_to_string(Path::new(&folder).join(".claude.json")).ok()).is_some_and(|text| wants_chrome(&text))
+}
+
+fn wants_chrome(settings: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Wanted {
+        claude_in_chrome_default_enabled: Option<bool>,
+    }
+    serde_json::from_str::<Wanted>(settings).is_ok_and(|wanted| wanted.claude_in_chrome_default_enabled == Some(true))
+}
+
 /// The servers to start, by name, in the form `--mcp-config` takes. Empty without the Claude app.
 pub fn servers() -> Map<String, Value> {
     env::var_os("APPDATA").map(|data| find(&Path::new(&data).join("Claude"))).unwrap_or_default()
@@ -106,6 +125,14 @@ fn start(server: Start, folder: &Path, chosen: &Map<String, Value>) -> Option<Va
 mod tests {
     use super::*;
     use crate::util::random;
+
+    #[test]
+    fn chrome_follows_the_owners_choice_in_claude_code() {
+        assert!(wants_chrome(r#"{ "projects": { "a": 1 }, "claudeInChromeDefaultEnabled": true }"#));
+        for off in [r#"{ "claudeInChromeDefaultEnabled": false }"#, "{}", "", "[]"] {
+            assert!(!wants_chrome(off), "{off}");
+        }
+    }
 
     #[test]
     fn extensions_that_are_on_start_the_way_the_claude_app_does() {

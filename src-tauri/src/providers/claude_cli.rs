@@ -13,7 +13,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, Command},
@@ -26,7 +26,7 @@ use tokio::{
 };
 
 use super::{
-    claude_extensions, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
+    claude_extensions::{self, CHROME}, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
     Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, TurnControl, TurnRequest, TurnSummary,
 };
 use crate::{
@@ -257,15 +257,18 @@ fn argument_file(text: &str, extension: &str) -> io::Result<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// The tool servers of the Claude app, as a command line option.
-fn app_servers() -> Vec<String> {
-    let servers = claude_extensions::servers();
-    if servers.is_empty() {
-        return vec![];
-    }
+/// Tools the owner has in the Claude app and Claude Code leaves out, as command line options.
+/// `chosen` are the servers a chat is limited to, if it is.
+fn more_tools(servers: &Map<String, Value>, chosen: Option<&Vec<String>>) -> Vec<String> {
+    let mut options = vec![];
     // A chat without them is better than none.
-    let file = argument_file(&json!({ "mcpServers": servers }).to_string(), "json").ok();
-    file.map(|file| vec!["--mcp-config".into(), file]).unwrap_or_default()
+    if !servers.is_empty() && let Ok(file) = argument_file(&json!({ "mcpServers": servers }).to_string(), "json") {
+        options.extend(["--mcp-config".into(), file]);
+    }
+    if claude_extensions::chrome() && chosen.is_none_or(|chosen| chosen.iter().any(|name| name == CHROME)) {
+        options.push("--chrome".into());
+    }
+    options
 }
 
 fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
@@ -1142,7 +1145,7 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
         rules: [
             setup::flags(setup, servers),
             vec!["--add-dir".into(), request.pasted.to_string_lossy().into_owned()],
-            app_servers(),
+            more_tools(&claude_extensions::servers(), setup.and_then(|setup| setup.tools.as_ref())),
         ]
         .concat(),
     })
@@ -1243,9 +1246,10 @@ impl Provider for ClaudeCliProvider {
             instructions: String::new(),
             rules: vec![],
         };
-        let app_servers = app_servers();
+        let from_app = claude_extensions::servers();
+        let more = more_tools(&from_app, None);
         let mut quick = vec!["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
-        quick.extend(app_servers.iter().map(String::as_str));
+        quick.extend(more.iter().map(String::as_str));
         let mut session = start(launch, &quick)?;
         let answer = session.ask("catalog", json!({ "subtype": "initialize" })).await;
         let answer = answer.ok_or("Claude did not list its models and commands.")?;
@@ -1258,13 +1262,14 @@ impl Provider for ClaudeCliProvider {
             .flatten()
             .filter(|server| server["status"] != "disabled")
             .filter_map(|server| {
+                let id = server["name"].as_str()?;
                 let origin = match server["scope"].as_str().unwrap_or_default() {
                     "project" => "From this folder",
                     "claudeai" => "From your claude.ai account",
-                    "dynamic" => "From the Claude app",
+                    _ if id == CHROME => "Works in your own Chrome",
+                    _ if from_app.contains_key(id) => "From the Claude app",
                     _ => "",
                 };
-                let id = server["name"].as_str()?;
                 Some(Choice::new(id, id, origin))
             })
             .collect();

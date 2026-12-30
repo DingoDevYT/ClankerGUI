@@ -159,9 +159,13 @@ impl Lookup {
     }
 }
 
+/// A file, and the part of the message it belongs under.
+type Place = (PathBuf, usize);
+
 /// What a reply shows: files its text names, files its tools made while it was written, and
-/// pictures its tools handed back.
-pub fn in_reply(message: &Value, files: &mut Lookup, shelf: &Shelf) -> Vec<Media> {
+/// pictures its tools handed back. `until` is when the reply was over: a file that changed after
+/// that belongs to a later one.
+fn in_reply(message: &Value, until: i64, files: &mut Lookup, shelf: &Shelf) -> Vec<Media> {
     let Some(parts) = message["parts"].as_array() else { return vec![] };
     let started = message["startedAt"].as_i64();
     // A helper's steps count as part of the step that sent it off.
@@ -169,8 +173,8 @@ pub fn in_reply(message: &Value, files: &mut Lookup, shelf: &Shelf) -> Vec<Media
         Some(parent) => parts.iter().position(|part| part["id"] == parent).unwrap_or(index),
         None => index,
     };
-    let (mut named, mut made): (Vec<(PathBuf, usize)>, Vec<(PathBuf, usize)>) = (vec![], vec![]);
-    let add = |list: &mut Vec<(PathBuf, usize)>, path: PathBuf, index| {
+    let (mut named, mut made): (Vec<Place>, Vec<Place>) = (vec![], vec![]);
+    let add = |list: &mut Vec<Place>, path: PathBuf, index| {
         list.retain(|(old, _)| *old != path);
         list.push((path, index));
     };
@@ -186,7 +190,7 @@ pub fn in_reply(message: &Value, files: &mut Lookup, shelf: &Shelf) -> Vec<Media
                 strings(&part["input"], &mut texts);
                 strings(&part["output"], &mut texts);
                 let found: Vec<_> = texts.into_iter().flat_map(|text| mentioned(text, files)).collect();
-                let new = |time: i64| started.is_some_and(|start| time >= start - SLACK);
+                let new = |time: i64| started.is_some_and(|start| time >= start - SLACK && time <= until.saturating_add(SLACK));
                 for (path, _) in found.into_iter().filter(|(_, time)| new(*time)) {
                     add(&mut made, path, place(index));
                 }
@@ -199,13 +203,27 @@ pub fn in_reply(message: &Value, files: &mut Lookup, shelf: &Shelf) -> Vec<Media
         }
     }
     made.retain(|(path, _)| named.iter().all(|(other, _)| other != path));
-    let last = |list: Vec<_>, most: usize| list.into_iter().rev().take(most).rev().collect::<Vec<_>>();
+    let last = |list: Vec<Place>, most: usize| list.into_iter().rev().take(most).rev().collect::<Vec<_>>();
     let mut shown = last(made, MAX_MADE);
     shown.extend(last(named, MAX_NAMED));
-    let media = |(path, part): (PathBuf, usize)| {
+    let media = |(path, part): Place| {
         Some(Media { kind: kind(&path)?.0, id: shelf.put(&path)?, path: path.to_string_lossy().into_owned(), part })
     };
     shown.into_iter().filter_map(media).collect()
+}
+
+/// What each of these replies shows, by message. They come in the order they were written, up to
+/// the latest one.
+pub fn in_replies(replies: &[Value], files: &mut Lookup, shelf: &Shelf) -> HashMap<String, Vec<Media>> {
+    let until = |at: usize| {
+        // A message sent in between starts the next reply while this one's steps still run. Such a
+        // reply has no time of its own, nor have those from the Claude app.
+        let next = at + if replies[at]["summary"]["durationMs"].is_null() { 2 } else { 1 };
+        replies.get(next).and_then(|reply| reply["startedAt"].as_i64()).unwrap_or(i64::MAX)
+    };
+    let id = |reply: &Value| reply["id"].as_str().unwrap_or_default().to_string();
+    let media = replies.iter().enumerate().map(|(at, reply)| (id(reply), in_reply(reply, until(at), files, shelf)));
+    media.filter(|(_, media)| !media.is_empty()).collect()
 }
 
 fn strings<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
@@ -243,7 +261,7 @@ fn readings(before: &str) -> Vec<&str> {
     let bytes = before.as_bytes();
     let drive = (0..bytes.len().saturating_sub(2)).rev().find(|&i| {
         let starts = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        starts && bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && [b'\\', b'/'].contains(&bytes[i + 2])
+        starts && bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && matches!(bytes[i + 2], b'\\' | b'/')
     });
     let after = |text: &'_ str, ends: fn(char) -> bool| text.rfind(ends).map_or(0, |i| i + text[i..].chars().next().map_or(0, char::len_utf8));
     let quoted = &before[after(before, |c| "\"'`<>|*?()[]{}\t".contains(c))..];
@@ -301,7 +319,7 @@ mod tests {
             "Saved a.png.", "`a.png`", "![Art](a.png)", "ffmpeg -i x --out=a.png", "see ./a.png, or not", &full, &format!("Wrote {full}!"),
             &format!("\"{}\"", full.replace('\\', "\\\\")), &bash, &format!("[Art](file:///{})", full.replace('\\', "/").replace(' ', "%20")),
         ] {
-            assert_eq!(mentioned(text, &folder), [plain.clone()], "{text}");
+            assert_eq!(mentioned(text, &folder), std::slice::from_ref(&plain), "{text}");
         }
         assert_eq!(mentioned("'my art.PNG' and out/clip.mp4", &folder), [spaced, clip]);
         for text in ["b.png", "a.png.txt", "a.pngs", "https://example.com/a.png", r"\\server\share\a.png", "//server/a.png", ""] {
@@ -331,7 +349,7 @@ mod tests {
         let shelf = Shelf::default();
         let shown = |reply: &Value| -> Vec<_> {
             let name = |m: Media| (Path::new(&m.path).file_name().unwrap().to_string_lossy().into_owned(), m.kind, m.part);
-            in_reply(reply, &mut Lookup::new(folder.clone()), &shelf).into_iter().map(name).collect()
+            in_reply(reply, i64::MAX, &mut Lookup::new(folder.clone()), &shelf).into_iter().map(name).collect()
         };
         let own = |name: &str, kind, part| (String::from(name), kind, part);
         let all = [own("new.png", "image", 1), own("helper.webm", "video", 1), own("tool.png", "image", 3), own("named.png", "image", 4)];
@@ -339,6 +357,27 @@ mod tests {
         // Without knowing when it began, there is no telling what it made.
         reply.as_object_mut().unwrap().remove("startedAt");
         assert_eq!(shown(&reply), all[2..]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_shows_under_the_reply_that_made_it_last() {
+        let folder = folder();
+        fs::write(folder.join("a.png"), "x").unwrap();
+        let now = now_ms();
+        let step = json!({ "type": "tool", "id": "t", "parentId": null, "input": {}, "output": "a.png" });
+        let reply = |id: &str, ago: i64, took: Value| {
+            json!({ "id": id, "startedAt": now - ago, "parts": [step], "summary": { "durationMs": took } })
+        };
+        let shown = |replies: &[Value]| {
+            let found = in_replies(replies, &mut Lookup::new(folder.clone()), &Shelf::default());
+            let mut ids: Vec<String> = found.into_keys().collect();
+            ids.sort();
+            ids.concat()
+        };
+        assert_eq!(shown(&[reply("1", 90_000, json!(5)), reply("2", 60_000, json!(5)), reply("3", 30_000, json!(5))]), "3");
+        // One that a message was sent into went on while the next was being written.
+        assert_eq!(shown(&[reply("1", 90_000, json!(5)), reply("2", 60_000, Value::Null), reply("3", 30_000, json!(5))]), "23");
         fs::remove_dir_all(folder).unwrap();
     }
 

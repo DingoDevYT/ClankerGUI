@@ -23,7 +23,8 @@ This is an early version. The phone app has not been tried on many phones yet.
 ## What it does
 
 - Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
-- Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along.
+- Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along. So does Claude in Chrome, if you have it on by default in Claude Code.
+- Send now: Claude reads a queued message right after the step it is on, without stopping.
 - Pictures, video and sound that Claude makes show up right in the chat. Paste or drop anything in: pictures, files, folders, long text.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
