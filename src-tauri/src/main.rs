@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod conversation;
 mod hub;
 mod images;
 mod job;
+mod media;
 mod overnight;
 mod pace;
 mod providers;
@@ -15,6 +17,7 @@ mod styles;
 mod util;
 
 use std::{
+    collections::HashMap,
     fs,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -22,7 +25,9 @@ use std::{
     time::Duration,
 };
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot};
+use media::Media;
 use overnight::{Overnight, Plan, UsageWindow};
 use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
 use remote::{Pairing, Remote, RemoteStatus};
@@ -31,7 +36,7 @@ use store::{Settings, Store};
 use styles::{ADDON_HEADERS, Styles};
 use tauri::{
     AppHandle, Manager, RunEvent, State,
-    http::Response,
+    http::{Response, header},
     ipc::{Channel, InvokeBody, Request},
 };
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -81,6 +86,11 @@ fn remove_queued(hub: State<Arc<Hub>>, conversation_id: String, item_id: String)
 }
 
 #[tauri::command(async)]
+fn send_now(hub: State<Arc<Hub>>, conversation_id: String, item_id: String) {
+    hub.send_now(&conversation_id, &item_id);
+}
+
+#[tauri::command(async)]
 fn stop_message(hub: State<Arc<Hub>>, conversation_id: String) {
     hub.stop(&conversation_id);
 }
@@ -124,13 +134,39 @@ fn save_image(hub: State<Arc<Hub>>, request: Request) -> Result<PathBuf, String>
     hub.save_image(bytes)
 }
 
-fn image_url(path: &Path) -> Option<String> {
-    images::load(path).map(|(kind, data)| format!("data:{kind};base64,{data}"))
+/// Saves a pasted file. Its name comes along as a header, encoded because those only hold plain text.
+#[tauri::command(async)]
+fn save_file(hub: State<Arc<Hub>>, request: Request) -> Result<PathBuf, String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected a file.".into());
+    };
+    let name = request.headers().get("name").and_then(|name| STANDARD.decode(name).ok());
+    hub.save_file(&String::from_utf8_lossy(&name.unwrap_or_default()), bytes)
 }
 
 #[tauri::command(async)]
-fn image_data(path: PathBuf) -> Option<String> {
-    image_url(&path)
+fn copied_files() -> Vec<PathBuf> {
+    clipboard::files()
+}
+
+#[tauri::command(async)]
+fn media(
+    hub: State<Arc<Hub>>,
+    conversation_id: String,
+    latest: bool,
+) -> Result<HashMap<String, Vec<Media>>, String> {
+    hub.media(&conversation_id, latest)
+}
+
+/// Where the page can load one file, if it is something to look at or listen to.
+#[tauri::command(async)]
+fn media_file(hub: State<Arc<Hub>>, path: PathBuf) -> Option<String> {
+    hub.shelf.put(&path)
+}
+
+#[tauri::command(async)]
+fn pin_conversation(hub: State<Arc<Hub>>, id: String, pinned: bool) -> Result<(), String> {
+    hub.pin(&id, pinned)
 }
 
 /// For previewing a page Claude wrote; the size limit keeps a wrong path from filling memory.
@@ -288,6 +324,13 @@ fn main() {
                 .body(html.unwrap_or_default().into_bytes())
                 .expect("preview headers are valid")
         })
+        .register_asynchronous_uri_scheme_protocol("media", |context, request, responder| {
+            let hub = context.app_handle().state::<Arc<Hub>>().inner().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let range = request.headers().get(header::RANGE).and_then(|range| range.to_str().ok());
+                responder.respond(hub.shelf.serve(request.uri().path().trim_start_matches('/'), range));
+            });
+        })
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             let workspace = data.join("workspace");
@@ -328,6 +371,7 @@ fn main() {
             get_conversation,
             send_message,
             remove_queued,
+            send_now,
             stop_message,
             answer_permission,
             set_chat_options,
@@ -335,7 +379,11 @@ fn main() {
             delete_conversation,
             save_settings,
             save_image,
-            image_data,
+            save_file,
+            copied_files,
+            media,
+            media_file,
+            pin_conversation,
             read_text_file,
             set_preview,
             styles,

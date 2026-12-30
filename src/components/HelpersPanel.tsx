@@ -134,7 +134,7 @@ function OneHelper({ helper, live, cwd }: { helper: Helper; live: boolean; cwd: 
 
 export function HelpersPanel({ chat }: { chat: Conversation }) {
   const wanted = useApp((s) => s.helperId);
-  const live = useApp((s) => !!s.runs[chat.id]);
+  const run = useApp((s) => s.runs[chat.id]);
   // Shows the reply that holds the chosen helper, or else the latest one that sent any out.
   const reply = useMemo(() => {
     const crews = chat.messages.filter((m) => m.parts.some((p) => p.type === "tool" && p.helper));
@@ -152,7 +152,7 @@ export function HelpersPanel({ chat }: { chat: Conversation }) {
   const helper = helpers.find((h) => h.id === wanted);
   const tab = (active: boolean) =>
     `flex h-8 max-w-44 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[0.8125rem] transition-colors ${active ? "bg-hover font-medium" : "text-muted hover:text-fg"}`;
-  const running = live && reply === chat.messages.at(-1);
+  const running = !!run && (reply === chat.messages.at(-1) || (reply.startedAt ?? 0) >= run.startedAt);
   return (
     <>
       <div className="flex shrink-0 flex-wrap gap-1 px-3 pb-1">

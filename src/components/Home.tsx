@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { type FormName, forms } from "../mascot/forms";
 import { tintColor } from "../mascot/engine";
 import { api } from "../lib/api";
-import { chatLook, findHelpers, tintFor } from "../lib/crew";
+import { chatLook, currentParts, findHelpers, tintFor } from "../lib/crew";
 import { answerPermission, newChat, openChat, useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import type { UsageWindow } from "../lib/types";
@@ -65,8 +65,8 @@ function Worker({ id, size }: { id: string; size: number }) {
   const look = useApp(useShallow((s) => chatLook(s, id)));
   const chat = useApp((s) => s.open[id]);
   const title = useApp((s) => s.chats.find((c) => c.id === id)?.title);
-  const last = chat?.messages.at(-1);
-  const helpers = useMemo(() => (last ? findHelpers(last.parts, id) : []), [last, id]);
+  const run = useApp((s) => s.runs[id]);
+  const helpers = useMemo(() => findHelpers(currentParts(chat?.messages, run), id), [chat?.messages, run?.startedAt, id]);
   return (
     <div className="flex h-28 shrink-0 items-end gap-1">
       <button type="button" title={`${title}\n${look.text}`} aria-label={`${title}: ${look.text}`} onClick={() => openChat(id)} className="touch-small relative rounded-3xl">

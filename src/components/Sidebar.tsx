@@ -1,13 +1,14 @@
-import { ChevronRight, Ellipsis, PanelLeft, Pencil, Plus, Settings, Smartphone, Trash2 } from "lucide-react";
+import { ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, Smartphone, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { fileName, projectFolder, stylesFolder } from "../lib/conversation";
-import { chatLook, countHelpers, projectColor, tintFor } from "../lib/crew";
-import { deleteChat, goHome, newChat, openChat, openHelper, renameChat, setRemoteControl, useApp } from "../lib/store";
+import { chatLook, countHelpers, currentParts, projectColor, tintFor } from "../lib/crew";
+import { deleteChat, goHome, newChat, openChat, openHelper, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { ClankFace, Mascot } from "./Mascot";
 import { OvernightButton } from "./OvernightBar";
+import { Resizer } from "./Resizer";
 import { openProjectMenu, ProjectStyleMenu } from "./StylePicker";
 import { StyleSlot } from "./StyleSlot";
 import { Icon, IconButton, Menu, MenuItem } from "./ui";
@@ -22,7 +23,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
   const opening = useApp((s) => s.opening === chat.id);
   const link = useApp((s) => s.remoteLinks[chat.id]);
   const remote = useApp((s) => s.remote);
-  const helpers = useApp((s) => (s.runs[chat.id] ? countHelpers(s.open[chat.id]?.messages.at(-1)) : 0));
+  const helpers = useApp((s) => (s.runs[chat.id] ? countHelpers(currentParts(s.open[chat.id]?.messages, s.runs[chat.id])) : 0));
   const icons = useLayout("chatIcons");
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -98,6 +99,7 @@ function ChatRow({ chat }: { chat: ConversationMeta }) {
             onSelect={() => setRemoteControl(chat.id, !link)}
           />
         )}
+        <MenuItem icon={chat.pinned ? PinOff : Pin} name={chat.pinned ? "Unpin" : "Pin"} onSelect={() => pinChat(chat.id, !chat.pinned)} />
         <MenuItem icon={Pencil} name="Rename" onSelect={() => setEditing(true)} />
         <MenuItem icon={Trash2} name="Delete" danger onSelect={() => setConfirming(true)} />
       </Menu>
@@ -150,21 +152,52 @@ export function Project({ cwd, chats }: { cwd: string; chats: ConversationMeta[]
   );
 }
 
+/** Pinned chats stay at the top, whatever folder they work in. */
+function Pinned({ chats }: { chats: ConversationMeta[] }) {
+  const [open, setOpen] = useState(true);
+  if (!chats.length) return null;
+  return (
+    <section data-part="project" className="project mb-2 rounded-[1.25rem] p-1.5">
+      <button
+        type="button"
+        data-part="project-name"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="project-name flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-[0.8125rem]"
+      >
+        <Icon of={Pin} size={13} />
+        <span className="truncate font-bold">Pinned</span>
+        {!open && <Icon of={ChevronRight} size={13} />}
+      </button>
+      {open && chats.map((chat) => <ChatRow key={chat.id} chat={chat} />)}
+    </section>
+  );
+}
+
 export function Projects() {
-  const chats = useApp((s) => s.chats);
+  const all = useApp((s) => s.chats);
+  const [pinned, chats] = useMemo(() => [all.filter((c) => c.pinned), all.filter((c) => !c.pinned)], [all]);
   // Chats arrive newest first, so projects come out in order of recent use too.
   const projects = useMemo(() => Map.groupBy(chats, (c) => stylesFolder(c.cwd) ?? projectFolder(c.cwd) ?? ""), [chats]);
   if (useLayout("chats") === "recent") {
     return (
+      <>
+      <Pinned chats={pinned} />
       <section data-part="project">
         {chats.length > 0 && <h2 data-part="project-name" className="px-2.5 pt-2 pb-1 text-xs font-medium text-faint">Recent</h2>}
         {chats.map((chat) => (
           <ChatRow key={chat.id} chat={chat} />
         ))}
       </section>
+      </>
     );
   }
-  return [...projects].map(([cwd, group]) => <Project key={cwd} cwd={cwd} chats={group} />);
+  return (
+    <>
+      <Pinned chats={pinned} />
+      {[...projects].map(([cwd, group]) => <Project key={cwd} cwd={cwd} chats={group} />)}
+    </>
+  );
 }
 
 /** Says whether Claude is there. The model belongs to a chat, so it is chosen in the chat. */
@@ -182,8 +215,11 @@ function ProviderState() {
 export function Sidebar() {
   const remote = useApp((s) => s.remote);
   const empty = useApp((s) => !s.chats.length);
+  const side = useLayout("sidebarSide");
+  const rail = useLayout("sidebar") === "rail";
   return (
-    <aside data-part="sidebar" className="flex w-[var(--sidebar-width,18rem)] shrink-0 flex-col bg-sidebar">
+    <aside data-part="sidebar" className="relative flex w-[var(--own-sidebar,var(--sidebar-width,18rem))] shrink-0 flex-col bg-sidebar">
+      {!rail && <Resizer panel="sidebar" edge={side === "right" ? "left" : "right"} />}
       <div data-tauri-drag-region data-part="sidebar-top" className="flex h-11 shrink-0 items-center gap-1 px-2">
         <IconButton icon={PanelLeft} label="Hide sidebar (Ctrl+B)" onClick={() => useApp.setState({ sidebar: false })} />
         <button type="button" data-part="home-button" onClick={goHome} title="Home" className="rounded-lg px-1.5 text-base font-bold tracking-[-0.01em]">ClankerGUI</button>

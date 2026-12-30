@@ -1,7 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, File, Folder, Plus, Square, X } from "lucide-react";
-import { type ClipboardEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
-import { savePictures } from "../lib/pictures";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { addFiles } from "../lib/paste";
 import {
   activeCatalog,
   activeDraft,
@@ -10,6 +10,7 @@ import {
   attach,
   editDraft,
   removeQueued,
+  sendNow,
   stop,
   submitDraft,
   useApp,
@@ -20,21 +21,6 @@ import { Attachment } from "./Attachment";
 import { FolderPicker, ModelPicker, ModePicker, PacePicker } from "./Pickers";
 import { StyleSlot } from "./StyleSlot";
 import { Icon, IconButton, Menu, MenuItem } from "./ui";
-
-async function addPictures(files: FileList) {
-  try {
-    attach(await savePictures(files));
-  } catch (error) {
-    useApp.setState({ problem: String(error) });
-  }
-}
-
-function onPaste(event: ClipboardEvent) {
-  const { files } = event.clipboardData;
-  if (![...files].some((file) => file.type.startsWith("image/"))) return;
-  event.preventDefault();
-  addPictures(files);
-}
 
 const pick = async (directory: boolean) => {
   const paths = await open({ directory, multiple: true });
@@ -149,9 +135,25 @@ export function Composer({ placeholder }: { placeholder: string }) {
         <ul className="mb-2 flex flex-col gap-1">
           {queue.map((item, i) => (
             <li key={item.id} className="flex min-h-9 items-center gap-2 rounded-2xl bg-sidebar pr-1 pl-4 text-muted">
-              <span className="text-xs text-faint">{i ? "Then" : "Next"}</span>
+              <span className="text-xs text-faint">{item.sending ? "Now" : i ? "Then" : "Next"}</span>
               <span className="min-w-0 flex-1 truncate">{item.text || `${item.attachments.length} attached`}</span>
-              <IconButton icon={X} label="Remove from queue" onClick={() => removeQueued(item.id)} />
+              {item.sending ? (
+                <span className="pr-3 text-xs text-faint">Read after this step</span>
+              ) : (
+                <>
+                  {!item.text.startsWith("/") && (
+                    <button
+                      type="button"
+                      title="Claude reads this right after the step it is on, without stopping"
+                      onClick={() => sendNow(item.id)}
+                      className="h-7 shrink-0 rounded-lg px-2.5 text-[0.8125rem] font-semibold text-accent-text hover:bg-hover"
+                    >
+                      Send now
+                    </button>
+                  )}
+                  <IconButton icon={X} label="Remove from queue" onClick={() => removeQueued(item.id)} />
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -174,7 +176,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
           spellCheck
           onChange={(e) => editDraft({ text: e.target.value })}
           onKeyDown={onKeyDown}
-          onPaste={onPaste}
+          data-takes-files
           className="block field-sizing-content max-h-[40vh] w-full resize-none bg-transparent px-5 pt-4 pb-2 text-base leading-6 outline-none"
         />
         <div data-part="message-tools" className="flex items-center gap-0.5 px-2.5 pb-2.5">
@@ -188,7 +190,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
                 aria-label="Add photos"
                 className="sr-only"
                 onChange={(e) => {
-                  if (e.target.files) addPictures(e.target.files);
+                  if (e.target.files) addFiles([...e.target.files]).catch((error) => useApp.setState({ problem: String(error) }));
                   e.target.value = "";
                 }}
               />

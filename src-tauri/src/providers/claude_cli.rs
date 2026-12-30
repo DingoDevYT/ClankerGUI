@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io, mem,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -26,8 +26,8 @@ use tokio::{
 };
 
 use super::{
-    Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Outside, PermissionReply,
-    Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, TurnControl, TurnRequest, TurnSummary,
+    claude_extensions, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
+    Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, TurnControl, TurnRequest, TurnSummary,
 };
 use crate::{
     images,
@@ -50,6 +50,8 @@ const OPENING_LIMIT: Duration = Duration::from_secs(8);
 /// Connectors from claude.ai join the list of tool servers a moment after the start.
 const CONNECTORS_DELAY: Duration = Duration::from_secs(1);
 const BYPASS: &str = "bypassPermissions";
+/// How long a message sent in between may take to be read once Claude has nothing else to do.
+const HEARD_LIMIT: Duration = Duration::from_secs(10);
 const MAX_OUTPUT: usize = 20_000;
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Models an older Claude Code runs by their full name, but does not list because they came later.
@@ -94,6 +96,8 @@ struct Session {
     link: Option<Result<Link, String>>,
     /// Commands and sub-agents that go on after a reply has ended.
     background: usize,
+    /// The mode to go back to if Claude refuses the one it was just given.
+    mode_before: String,
 }
 
 /// A chat's place in the Claude app. The host hears of it when it appears and when it goes,
@@ -226,6 +230,7 @@ fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
     forward_lines(child.stderr.take().expect("stderr is piped"), "stderr", lines);
     let stdin = child.stdin.take().expect("stdin is piped");
     Ok(Session {
+        mode_before: launch.mode.clone(),
         launch,
         child,
         stdin,
@@ -240,22 +245,33 @@ fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
     })
 }
 
-/// In a file because a .cmd launcher cannot take an argument with line breaks. Named
+/// In a file because a .cmd launcher cannot take an argument with line breaks or quotes. Named
 /// after its content, so chats starting together never write over each other's.
-fn instructions_file(text: &str) -> io::Result<String> {
+fn argument_file(text: &str, extension: &str) -> io::Result<String> {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
-    let path = env::temp_dir().join(format!("clankergui-{:x}.md", hasher.finish()));
+    let path = env::temp_dir().join(format!("clankergui-{:x}.{extension}", hasher.finish()));
     if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
         fs::write(&path, text)?;
     }
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// The tool servers of the Claude app, as a command line option.
+fn app_servers() -> Vec<String> {
+    let servers = claude_extensions::servers();
+    if servers.is_empty() {
+        return vec![];
+    }
+    // A chat without them is better than none.
+    let file = argument_file(&json!({ "mcpServers": servers }).to_string(), "json").ok();
+    file.map(|file| vec!["--mcp-config".into(), file]).unwrap_or_default()
+}
+
 fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) -> Result<Session, String> {
     let (model, mode, rules) = (launch.model.clone(), launch.mode.clone(), launch.rules.clone());
     let effort = launch.effort.clone();
-    let instructions = instructions_file(&launch.instructions)
+    let instructions = argument_file(&launch.instructions, "md")
         .map_err(|e| format!("Could not pass on your house rules: {e}"))?;
     let mut args = vec![
         "--include-partial-messages",
@@ -266,6 +282,8 @@ fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resume>) ->
         "stdio",
         "--permission-mode",
         &mode,
+        // Changes nothing by itself, but without it nobody can switch to bypassing later on.
+        "--allow-dangerously-skip-permissions",
         "--append-system-prompt-file",
         &instructions,
     ];
@@ -316,6 +334,27 @@ impl Session {
             None
         };
         timeout(Duration::from_secs(30), answer).await.ok().flatten()
+    }
+
+    /// Takes over what was picked for the chat since its process started. An effort can be given
+    /// but not taken back, so returning to the default waits for the next start.
+    async fn follow(&mut self, picked: &Picked) -> Result<(), String> {
+        let Picked { model, effort, mode } = picked;
+        if *mode != self.launch.mode {
+            self.control("mode", json!({ "subtype": "set_permission_mode", "mode": cli_mode(mode) })).await?;
+            self.mode_before = mem::replace(&mut self.launch.mode, mode.clone());
+        }
+        if *model != self.launch.model {
+            let name = (model != "default").then_some(model);
+            self.control("model", json!({ "subtype": "set_model", "model": name })).await?;
+            self.launch.model = model.clone();
+        }
+        if *effort != self.launch.effort && effort != "default" {
+            let settings = json!({ "effortLevel": effort });
+            self.control("effort", json!({ "subtype": "apply_flag_settings", "settings": settings })).await?;
+            self.launch.effort = effort.clone();
+        }
+        Ok(())
     }
 
     fn is_alive(&mut self) -> bool {
@@ -446,6 +485,7 @@ fn result_error(result: &Value) -> Option<String> {
 }
 
 struct PendingPermission {
+    tool: String,
     input: Value,
     suggestions: Vec<Value>,
 }
@@ -457,6 +497,8 @@ pub struct Translator {
     /// Sub-agents still at work, by task id.
     helpers: HashSet<String>,
     after_text: bool,
+    /// Reads show a file that is there already, so what they hand back is not kept.
+    reads: HashSet<String>,
     pending: HashMap<String, PendingPermission>,
 }
 
@@ -489,6 +531,13 @@ fn content_text(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+/// The pictures in a message, as `data:` addresses.
+pub fn pictures(content: &Value) -> Vec<String> {
+    let sources = content.as_array().into_iter().flatten().filter(|b| b["type"] == "image").map(|b| &b["source"]);
+    let picture = |s: &Value| Some(format!("data:{};base64,{}", s["media_type"].as_str()?, s["data"].as_str()?));
+    sources.filter_map(picture).collect()
 }
 
 fn file_change(result: &Value) -> Option<FileChange> {
@@ -656,6 +705,9 @@ impl Translator {
         if parent.is_none() {
             self.after_text = false;
         }
+        if block["name"] == "Read" {
+            self.reads.extend(block["id"].as_str().map(String::from));
+        }
         ProviderEvent::ToolCall {
             id: block["id"].as_str().unwrap_or_default().into(),
             name: block["name"].as_str().unwrap_or_default().into(),
@@ -710,6 +762,10 @@ impl Translator {
                 output: clip(content_text(&block["content"])),
                 is_error: block["is_error"] == true,
                 change: file_change(&message["tool_use_result"]),
+                media: match block["tool_use_id"].as_str() {
+                    Some(id) if self.reads.contains(id) => vec![],
+                    _ => pictures(&block["content"]),
+                },
             })
             .collect()
     }
@@ -733,8 +789,14 @@ impl Translator {
             always_label: always_label(&suggestions),
         };
         let input = request["input"].clone();
-        self.pending.insert(id, PendingPermission { input, suggestions });
+        let tool = request["tool_name"].as_str().unwrap_or_default().into();
+        self.pending.insert(id, PendingPermission { tool, input, suggestions });
         vec![event]
+    }
+
+    /// What still waits for a yes once nothing has to be asked any more. A plan is a question of its own.
+    fn waived(&self) -> Vec<String> {
+        self.pending.iter().filter(|(_, pending)| pending.tool != "ExitPlanMode").map(|(id, _)| id.clone()).collect()
     }
 
     fn permission_response(&mut self, reply: &PermissionReply) -> Option<Value> {
@@ -779,29 +841,13 @@ impl Sessions {
         idle.hand_over.send(taker).ok()?;
         let mut session = handed_over.await.ok()?;
         let old = &session.launch;
-        let mode_changed = old.mode != launch.mode;
-        let model_changed = old.model != launch.model;
-        // Bypass has to be chosen when the process starts, so it always gets a fresh one.
-        let bypass_changed = mode_changed && (old.mode == BYPASS || launch.mode == BYPASS);
-        let effort_changed = old.effort != launch.effort;
-        // A running process can be given an effort, but not go back to the one it would have picked.
-        let effort_dropped = effort_changed && launch.effort == "default";
+        let effort_dropped = old.effort != launch.effort && launch.effort == "default";
         let start_changed = old.exe != launch.exe || old.cwd != launch.cwd || old.rules != launch.rules;
-        if start_changed || bypass_changed || effort_dropped || !session.is_alive() {
+        if start_changed || effort_dropped || !session.is_alive() {
             return None;
         }
-        if mode_changed {
-            let request = json!({ "subtype": "set_permission_mode", "mode": cli_mode(&launch.mode) });
-            session.control("mode", request).await.ok()?;
-        }
-        if model_changed {
-            let model = (launch.model != "default").then_some(&launch.model);
-            session.control("model", json!({ "subtype": "set_model", "model": model })).await.ok()?;
-        }
-        if effort_changed {
-            let settings = json!({ "effortLevel": launch.effort });
-            session.control("effort", json!({ "subtype": "apply_flag_settings", "settings": settings })).await.ok()?;
-        }
+        let Launch { model, effort, mode, .. } = launch.clone();
+        session.follow(&Picked { model, effort, mode }).await.ok()?;
         session.job.limit(launch.limits).ok()?;
         pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.job);
         session.launch = launch.clone();
@@ -954,6 +1000,14 @@ async fn drive(
     let started = Instant::now();
     let mut output_tokens = 0;
     let mut give_up_at: Option<Instant> = None;
+    // Messages sent in between that Claude has not read yet, and how long to wait for that.
+    let mut unheard: HashSet<String> = HashSet::new();
+    let mut settle_at: Option<Instant> = None;
+    let summary = |stopped, output_tokens| TurnSummary {
+        stopped,
+        duration_ms: Some(started.elapsed().as_millis() as u64),
+        output_tokens: Some(output_tokens),
+    };
     loop {
         let line = match held.pop_front() {
             Some(line) => Some(line),
@@ -966,10 +1020,31 @@ async fn drive(
                     }
                     continue;
                 }
-                Some(text) = control.notes.recv() => {
-                    let message = json!({ "role": "user", "content": text });
-                    session.send(json!({ "type": "user", "message": message, "parent_tool_use_id": null })).await?;
+                Some(Note { id, text, images }) = control.notes.recv() => {
+                    let content = message_content([None, None], text, &images);
+                    let said = json!({ "role": "user", "content": content });
+                    let mut message = json!({ "type": "user", "message": said, "parent_tool_use_id": null });
+                    if let Some(id) = id {
+                        message["uuid"] = json!(id);
+                        unheard.insert(id);
+                    }
+                    session.send(message).await?;
                     continue;
+                }
+                Some(picked) = control.changes.recv() => {
+                    session.follow(&picked).await?;
+                    let waived = if picked.mode == BYPASS { translator.waived() } else { vec![] };
+                    for request_id in waived {
+                        let reply = PermissionReply { request_id, decision: Decision::Allow, message: None };
+                        if let Some(response) = translator.permission_response(&reply) {
+                            session.send(response).await?;
+                            events(ProviderEvent::PermissionClosed { id: reply.request_id });
+                        }
+                    }
+                    continue;
+                }
+                _ = sleep_until(settle_at.unwrap_or_else(Instant::now)), if settle_at.is_some() => {
+                    return Ok(Ended { summary: summary(false, output_tokens), reusable: false });
                 }
                 _ = control.cancel.cancelled(), if give_up_at.is_none() => {
                     give_up_at = Some(Instant::now() + STOP_GRACE);
@@ -1001,7 +1076,18 @@ async fn drive(
         }
         let message = parse(&line);
         session.notice(&message);
-        begun |= message["subtype"] == "init";
+        if message["subtype"] == "init" {
+            begun = true;
+            settle_at = None;
+        }
+        if message["type"] == "user" && let Some(id) = message["uuid"].as_str().filter(|id| unheard.remove(*id)) {
+            events(ProviderEvent::Heard { id: id.into() });
+        }
+        let answer = &message["response"];
+        if answer["request_id"] == "mode" && answer["subtype"] == "error" {
+            session.launch.mode = session.mode_before.clone();
+            events(ProviderEvent::ModeChanged { mode: session.mode_before.clone() });
+        }
         if message["type"] == "result" && begun {
             output_tokens += message["usage"]["output_tokens"].as_u64().unwrap_or(0);
             if !stopping && let Some(error) = result_error(&message) {
@@ -1010,18 +1096,17 @@ async fn drive(
             let helpers = translator.helpers.len();
             // Sub-agents outlive the turn that sent them. Claude picks up again when they
             // report back, so the reply is only finished once none are left.
-            if !stopping && (helpers > 0 || message["queued_turn_count"].as_u64() > Some(0)) {
-                let text = Some("Waiting for helpers".into());
+            let queued = message["queued_turn_count"].as_u64() > Some(0);
+            if !stopping && (helpers > 0 || queued || !unheard.is_empty()) {
+                let text = (helpers > 0).then(|| "Waiting for helpers".into());
                 events(ProviderEvent::Status { text });
+                // Sent just as Claude finished: it reads that as the start of another turn.
+                settle_at = (helpers == 0 && !queued).then(|| Instant::now() + HEARD_LIMIT);
                 continue;
             }
             return Ok(Ended {
-                summary: TurnSummary {
-                    stopped: stopping,
-                    duration_ms: Some(started.elapsed().as_millis() as u64),
-                    output_tokens: Some(output_tokens),
-                },
-                reusable: helpers == 0,
+                summary: summary(stopping, output_tokens),
+                reusable: helpers == 0 && unheard.is_empty(),
             });
         }
         if message["type"] == "control_request" && message["request"]["subtype"] != "can_use_tool" {
@@ -1054,7 +1139,12 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
         limits: pace::limits(settings, &request.pace, own_cpu),
         own_cpu,
         instructions: pace::instructions(settings, &request.pace),
-        rules: setup::flags(setup, servers),
+        rules: [
+            setup::flags(setup, servers),
+            vec!["--add-dir".into(), request.pasted.to_string_lossy().into_owned()],
+            app_servers(),
+        ]
+        .concat(),
     })
 }
 
@@ -1153,7 +1243,9 @@ impl Provider for ClaudeCliProvider {
             instructions: String::new(),
             rules: vec![],
         };
-        let quick = ["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
+        let app_servers = app_servers();
+        let mut quick = vec!["--no-session-persistence", "--settings", r#"{"disableAllHooks":true}"#];
+        quick.extend(app_servers.iter().map(String::as_str));
         let mut session = start(launch, &quick)?;
         let answer = session.ask("catalog", json!({ "subtype": "initialize" })).await;
         let answer = answer.ok_or("Claude did not list its models and commands.")?;
@@ -1169,6 +1261,7 @@ impl Provider for ClaudeCliProvider {
                 let origin = match server["scope"].as_str().unwrap_or_default() {
                     "project" => "From this folder",
                     "claudeai" => "From your claude.ai account",
+                    "dynamic" => "From the Claude app",
                     _ => "",
                 };
                 let id = server["name"].as_str()?;

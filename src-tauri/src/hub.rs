@@ -21,16 +21,18 @@ use tokio::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
-    conversation::{apply_event, has_attachment, is_image, message_text, title},
-    images, job, pace,
+    conversation::{apply_to, has_attachment, is_image, message_text, title},
+    images, job,
+    media::{self, Lookup, Media, Shelf},
+    pace,
     providers::{
-        Catalog, Decision, EventSink, HistoryMessage, Outside, PermissionReply, ProviderEvent, ProviderInfo,
+        Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
         ProviderRegistry, ProviderStatus, Resume, TurnControl, TurnRequest, TurnSummary,
         claude_past::{self, Past},
     },
     setup::{Can, ChatSetup, Leave, usual},
     store::{Conversation, ConversationMeta, Device, Origin, Settings, Store},
-    util::{now_ms, random},
+    util::{now_ms, random, uuid},
 };
 
 const FLUSH_EVERY: Duration = Duration::from_millis(33);
@@ -40,6 +42,8 @@ const MAX_PREVIEWS: usize = 8;
 const MAX_SHARED: usize = 5;
 const RECENT: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_REASON: usize = 4000;
+/// Replies that can still gain media: the one being written, and those a message was sent into.
+const LATEST: usize = 3;
 const BYPASS: &str = "bypassPermissions";
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -75,6 +79,8 @@ pub struct QueuedMessage {
     draft: Draft,
     #[serde(skip)]
     client: Client,
+    /// On its way into the reply being written.
+    sending: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -208,16 +214,15 @@ struct Run {
     state: RunState,
     cancel: CancellationToken,
     replies: UnboundedSender<PermissionReply>,
-    notes: UnboundedSender<String>,
+    notes: UnboundedSender<Note>,
+    changes: UnboundedSender<Picked>,
     unsaved: bool,
     saved_at: Instant,
 }
 
 impl Run {
     fn apply(&mut self, event: &ProviderEvent) {
-        if let Some(reply) = self.chat.messages.last_mut() {
-            apply_event(reply, event);
-        }
+        apply_to(&mut self.chat.messages, event);
         let permissions = &mut self.state.permissions;
         match event {
             ProviderEvent::Session { session_id } => self.chat.meta.session_id = Some(session_id.clone()),
@@ -311,6 +316,8 @@ pub struct Hub {
     workspace: PathBuf,
     /// Where pasted images are kept; files here belong to the chat they were pasted in.
     images: PathBuf,
+    /// Media the page may load.
+    pub shelf: Shelf,
     previews: Mutex<VecDeque<(String, String)>>,
     state: Mutex<State>,
     /// Set once, as the app starts.
@@ -324,6 +331,7 @@ impl Hub {
             registry,
             workspace,
             images,
+            shelf: Shelf::default(),
             previews: Mutex::default(),
             state: Mutex::default(),
             overnight: OnceLock::new(),
@@ -429,7 +437,7 @@ impl Hub {
         let Some(origin) = self.store.origin(id)?.filter(behind) else { return Ok(()) };
         // Once the transcript is gone, the copy here is all there is.
         let Some(read) = claude_past::stamp(Path::new(&origin.transcript)) else { return Ok(()) };
-        let messages = claude_past::messages(Path::new(&origin.transcript))?;
+        let messages = claude_past::messages(Path::new(&origin.transcript), &self.images)?;
         let _state = self.state.lock().unwrap();
         // It may have gone on here in the meantime.
         if self.store.origin(id)?.is_some_and(|now| now.following) {
@@ -467,6 +475,7 @@ impl Hub {
                         session_id: Some(past.session_id.clone()),
                         updated_at: past.updated_at,
                         setup: None,
+                        pinned: past.pinned,
                     };
                     self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                     self.store.save_origin(&Origin {
@@ -477,11 +486,13 @@ impl Hub {
                         title: past.title,
                         following: true,
                         read: None,
+                        pinned: past.pinned,
                     })?;
                     state.emit(ServerEvent::Chat { meta });
                 }
-                Some(origin) if !origin.following => {}
-                Some(origin) if past.archived => {
+                Some(origin) if !origin.following && past.pinned == origin.pinned => {}
+                Some(origin) if origin.following && past.archived => {
+                    images::remove_pasted(&self.images, &self.store.get(&origin.chat)?.messages);
                     self.store.delete(&origin.chat)?;
                     self.store.forget_origin(&origin.chat)?;
                     state.emit(ServerEvent::ChatDeleted { id: origin.chat.clone() });
@@ -489,15 +500,23 @@ impl Hub {
                 Some(origin) => {
                     let Some(old) = chats.iter().find(|chat| chat.id == origin.chat) else { continue };
                     let mut meta = old.clone();
-                    (meta.updated_at, meta.session_id) = (past.updated_at, Some(past.session_id.clone()));
-                    // A name given here stays, until it gets a new one over there.
-                    if past.title != origin.title {
-                        meta.title = past.title.clone();
+                    let mut seen = Origin { pinned: past.pinned, ..origin.clone() };
+                    // A name or a pin given here stays, until it changes over there.
+                    if past.pinned != origin.pinned {
+                        meta.pinned = past.pinned;
+                    }
+                    if origin.following {
+                        (meta.updated_at, meta.session_id) = (past.updated_at, Some(past.session_id.clone()));
+                        if past.title != origin.title {
+                            meta.title = past.title.clone();
+                        }
+                        seen = Origin { session_id: past.session_id, transcript, title: past.title, ..seen };
+                    }
+                    if seen != *origin {
+                        self.store.save_origin(&seen)?;
                     }
                     if meta != *old {
                         self.store.save_meta(&meta)?;
-                        let (session_id, title) = (past.session_id, past.title);
-                        self.store.save_origin(&Origin { session_id, transcript, title, ..origin.clone() })?;
                         state.emit(ServerEvent::Chat { meta });
                     }
                 }
@@ -529,8 +548,16 @@ impl Hub {
         })
     }
 
+    pub fn pin(&self, id: &str, pinned: bool) -> Result<(), String> {
+        self.change(id, |meta| {
+            meta.pinned = pinned;
+            Ok(())
+        })
+    }
+
     pub fn set_options(&self, id: &str, options: ChatOptions, client: &Client) -> Result<(), String> {
         let pace = options.pace.clone();
+        let picked = Picked { model: options.model.clone(), effort: options.effort.clone(), mode: options.mode.clone() };
         self.change(id, |meta| {
             if let Client::Phone(_) = client {
                 self.check_options(&options, Some(meta))?;
@@ -540,6 +567,10 @@ impl Hub {
             *meta = ConversationMeta { provider, model, effort, mode, pace, setup, cwd, session_id, ..meta.clone() };
             Ok(())
         })?;
+        // A reply being written goes on with them at once.
+        if let Some(run) = self.state.lock().unwrap().runs.get(id) {
+            let _ = run.changes.send(picked);
+        }
         pace::apply(&self.store.settings()?, Some((id, &pace)));
         Ok(())
     }
@@ -596,7 +627,7 @@ impl Hub {
         }
         if state.runs.contains_key(&id) {
             let mut queue = state.queues.remove(&id).unwrap_or_default();
-            queue.push(QueuedMessage { id: random::<16>(), draft, client });
+            queue.push(QueuedMessage { id: uuid(), draft, client, sending: false });
             state.set_queue(&id, queue);
             return Ok(());
         }
@@ -611,7 +642,7 @@ impl Hub {
                 let title = title(&draft.text, &draft.attachments);
                 let (session_id, updated_at) = (None, now_ms());
                 let meta =
-                    ConversationMeta { id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup };
+                    ConversationMeta { id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned: false };
                 Conversation { meta, messages: vec![] }
             }
         };
@@ -620,20 +651,14 @@ impl Hub {
     }
 
     fn start(self: &Arc<Self>, state: &mut State, chat: Conversation, draft: Draft) {
-        let (text, attachments) = (draft.text.trim(), &draft.attachments);
-        let list = attachments.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n");
-        let prompt = match (text, list.as_str()) {
-            (text, "") => text.into(),
-            ("", list) => format!("Attached:\n{list}"),
-            (text, list) => format!("{text}\n\nAttached:\n{list}"),
-        };
+        let (prompt, images) = spoken(&draft);
         let history = chat.messages.iter().map(|m| HistoryMessage {
             role: m["role"].as_str().unwrap_or_default().into(),
             text: message_text(m),
         });
         let request = TurnRequest {
             prompt,
-            images: attachments.iter().filter(|p| is_image(p)).map(PathBuf::from).collect(),
+            images,
             history: history.filter(|m| !m.text.is_empty()).collect(),
             ..self.request(&chat.meta)
         };
@@ -680,26 +705,26 @@ impl Hub {
 
     /// Adds the messages of a new turn and tells every client.
     fn begin(&self, state: &mut State, mut chat: Conversation, draft: Option<&Draft>) -> (String, TurnControl) {
-        let turn = random::<16>();
-        let user = draft.map(|Draft { text, attachments }| {
-            let parts = [json!({ "type": "text", "text": text.trim() })];
-            let mut user = json!({ "id": random::<16>(), "role": "user", "parts": parts, "attachments": attachments });
+        let (turn, started_at) = (random::<16>(), now_ms());
+        let user = draft.map(|draft| {
+            let mut user = user_message(draft);
             let setup = chat.meta.setup.as_ref().filter(|_| chat.messages.is_empty());
-            if let Some(brief) = setup.and_then(|setup| setup.brief(text)) {
+            if let Some(brief) = setup.and_then(|setup| setup.brief(&draft.text)) {
                 user["setup"] = json!(brief);
             }
             user
         });
-        let reply = json!({ "id": turn, "role": "assistant", "parts": [] });
-        chat.meta.updated_at = now_ms();
+        let reply = empty_reply(&turn, started_at);
+        chat.meta.updated_at = started_at;
         chat.messages.extend(user.iter().chain([&reply]).cloned());
         let unsaved = self.store.save(&chat).is_err() || self.store.stop_following(&chat.meta.id).is_err();
         let meta = chat.meta.clone();
-        let run = RunState { started_at: now_ms(), status: None, permissions: vec![] };
+        let run = RunState { started_at, status: None, permissions: vec![] };
         let cancel = CancellationToken::new();
         let (sender, replies) = unbounded_channel();
         let (note_sender, notes) = unbounded_channel();
-        let control = TurnControl { cancel: cancel.clone(), replies, notes };
+        let (change_sender, changes) = unbounded_channel();
+        let control = TurnControl { cancel: cancel.clone(), replies, notes, changes };
         state.runs.insert(
             meta.id.clone(),
             Run {
@@ -709,6 +734,7 @@ impl Hub {
                 cancel,
                 replies: sender,
                 notes: note_sender,
+                changes: change_sender,
                 unsaved,
                 saved_at: Instant::now(),
             },
@@ -752,13 +778,49 @@ impl Hub {
         last: Option<ProviderEvent>,
     ) -> bool {
         let state = &mut *self.state.lock().unwrap();
-        let Some(run) = state.runs.get_mut(id).filter(|run| run.turn == turn) else {
+        if state.runs.get(id).is_none_or(|run| run.turn != turn) {
             return false;
-        };
+        }
         let ended = last.is_some();
         let completed = matches!(&last, Some(ProviderEvent::Done { summary }) if !summary.stopped);
         let arrived = iter::from_fn(|| inbox.try_recv().ok()).chain(last);
-        let events: Vec<_> = arrived.collect();
+        let mut events: Vec<_> = arrived.collect();
+        events.iter_mut().for_each(|event| self.keep_pictures(event));
+        while let Some(at) = events.iter().position(|event| matches!(event, ProviderEvent::Heard { .. })) {
+            let after = events.split_off(at + 1);
+            let Some(ProviderEvent::Heard { id: item }) = events.pop() else { break };
+            self.show_heard(state, id, &item, events);
+            events = after;
+        }
+        self.pass_on(state, id, events);
+        if ended {
+            self.finish(state, id, completed);
+        }
+        true
+    }
+
+    /// Puts a message that was sent in between where the model read it, after `events`, and
+    /// starts a new reply below it.
+    fn show_heard(&self, state: &mut State, id: &str, item: &str, mut events: Vec<ProviderEvent>) {
+        let mut queue = state.queues.get(id).cloned().unwrap_or_default();
+        let Some(at) = queue.iter().position(|message| message.id == item) else {
+            return self.pass_on(state, id, events);
+        };
+        events.push(ProviderEvent::Done { summary: TurnSummary::default() });
+        self.pass_on(state, id, events);
+        let message = queue.remove(at);
+        state.set_queue(id, queue);
+        let Some(run) = state.runs.get_mut(id) else { return };
+        let (user, reply) = (user_message(&message.draft), empty_reply(&random::<16>(), now_ms()));
+        run.chat.messages.extend([user.clone(), reply.clone()]);
+        run.unsaved = true;
+        let (meta, run) = (run.chat.meta.clone(), run.state.clone());
+        state.emit(ServerEvent::TurnStarted { meta, user: Some(user), reply, run });
+    }
+
+    /// Applies events to a running chat and tells every client.
+    fn pass_on(&self, state: &mut State, id: &str, events: Vec<ProviderEvent>) {
+        let Some(run) = state.runs.get_mut(id) else { return };
         let before = run.chat.meta.clone();
         events.iter().for_each(|event| run.apply(event));
         run.unsaved |= !events.is_empty();
@@ -774,10 +836,13 @@ impl Hub {
         if meta != before {
             state.emit(ServerEvent::Chat { meta });
         }
-        if ended {
-            self.finish(state, id, completed);
+    }
+
+    fn keep_pictures(&self, event: &mut ProviderEvent) {
+        if let ProviderEvent::ToolResult { media, .. } = event {
+            let saved = media.iter().filter_map(|address| images::save_address(&self.images, address));
+            *media = saved.map(|path| path.to_string_lossy().into_owned()).collect();
         }
-        true
     }
 
     fn finish(self: &Arc<Self>, state: &mut State, id: &str, completed: bool) {
@@ -792,6 +857,7 @@ impl Hub {
         match state.queues.remove(id) {
             Some(mut queue) if completed => {
                 let next = queue.remove(0);
+                queue.iter_mut().for_each(|message| message.sending = false);
                 state.set_queue(id, queue);
                 self.start(state, run.chat, next.draft);
             }
@@ -818,9 +884,21 @@ impl Hub {
     pub fn remove_queued(&self, id: &str, item: &str) {
         let state = &mut *self.state.lock().unwrap();
         if let Some(mut queue) = state.queues.remove(id) {
-            queue.retain(|q| q.id != item);
+            queue.retain(|q| q.id != item || q.sending);
             state.set_queue(id, queue);
         }
+    }
+
+    /// Hands a queued message to the reply being written, instead of keeping it for the next one.
+    pub fn send_now(&self, id: &str, item: &str) {
+        let state = &mut *self.state.lock().unwrap();
+        let (Some(run), Some(mut queue)) = (state.runs.get(id), state.queues.get(id).cloned()) else { return };
+        // Commands only work at the start of a turn.
+        let ready = |m: &&mut QueuedMessage| m.id == item && !m.sending && !m.draft.text.trim().starts_with('/');
+        let Some(message) = queue.iter_mut().find(ready) else { return };
+        let (text, images) = spoken(&message.draft);
+        message.sending = run.notes.send(Note { id: Some(item.into()), text, images }).is_ok();
+        state.set_queue(id, queue);
     }
 
     /// Called as the app closes, so replies cut short keep what had arrived.
@@ -876,6 +954,7 @@ impl Hub {
             title: meta.title.clone(),
             prompt: String::new(),
             images: vec![],
+            pasted: self.images.clone(),
             model: meta.model.clone(),
             effort: meta.effort.clone(),
             mode: meta.mode.clone(),
@@ -929,6 +1008,28 @@ impl Hub {
 
     pub fn save_image(&self, bytes: &[u8]) -> Result<PathBuf, String> {
         images::save(&self.images, bytes)
+    }
+
+    pub fn save_file(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        images::save_file(&self.images, name, bytes)
+    }
+
+    /// The pictures, video and sound that belong in a chat's replies, by message. While Claude
+    /// works this is asked for often, and then only the `latest` replies can have changed.
+    pub fn media(&self, id: &str, latest: bool) -> Result<HashMap<String, Vec<Media>>, String> {
+        let pick = |chat: &Conversation| {
+            let replies = chat.messages.iter().rev().filter(|m| m["role"] == "assistant");
+            let replies: Vec<Value> = replies.take(if latest { LATEST } else { usize::MAX }).cloned().collect();
+            (chat.meta.cwd.clone(), replies)
+        };
+        let running = self.state.lock().unwrap().runs.get(id).map(|run| pick(&run.chat));
+        let (cwd, replies) = running.map_or_else(|| self.store.get(id).map(|chat| pick(&chat)), Ok)?;
+        let cwd = cwd.filter(|c| !c.is_empty()).map_or_else(|| self.workspace.clone(), PathBuf::from);
+        let mut files = Lookup::new(cwd);
+        let media = replies.iter().map(|m| {
+            (m["id"].as_str().unwrap_or_default().into(), media::in_reply(m, &mut files, &self.shelf))
+        });
+        Ok(media.filter(|(_, media)| !media.is_empty()).collect())
     }
 
     /// Keeps a page for showing in a frame, and returns its id.
@@ -1008,6 +1109,26 @@ impl Hub {
     }
 }
 
+fn user_message(Draft { text, attachments }: &Draft) -> Value {
+    let parts = [json!({ "type": "text", "text": text.trim() })];
+    json!({ "id": random::<16>(), "role": "user", "parts": parts, "attachments": attachments })
+}
+
+fn empty_reply(id: &str, started_at: i64) -> Value {
+    json!({ "id": id, "role": "assistant", "parts": [], "startedAt": started_at })
+}
+
+/// What the provider is told for a message, and the pictures that go with it.
+fn spoken(Draft { text, attachments }: &Draft) -> (String, Vec<PathBuf>) {
+    let list = attachments.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n");
+    let prompt = match (text.trim(), list.as_str()) {
+        (text, "") => text.into(),
+        ("", list) => format!("Attached:\n{list}"),
+        (text, list) => format!("{text}\n\nAttached:\n{list}"),
+    };
+    (prompt, attachments.iter().filter(|path| is_image(path)).map(PathBuf::from).collect())
+}
+
 /// Commands that never ask can do anything, just like the bypass mode phones may not pick.
 fn check_can(can: &Can) -> Result<(), String> {
     if can.run == Leave::Yes {
@@ -1055,7 +1176,7 @@ impl Hub {
     /// Passes text to the reply being written, which reads it at its next step.
     pub fn note(&self, id: &str, text: &str) {
         if let Some(run) = self.state.lock().unwrap().runs.get(id) {
-            let _ = run.notes.send(text.into());
+            let _ = run.notes.send(Note { id: None, text: text.into(), images: vec![] });
         }
     }
 
@@ -1073,6 +1194,7 @@ impl Hub {
 pub mod tests {
     use super::*;
     use crate::providers::fake::{EDITED, FakeProvider};
+    use crate::conversation::apply_event;
     use crate::setup::Loadout;
     use std::fs;
     use tokio::time::timeout;
@@ -1357,6 +1479,7 @@ pub mod tests {
             effort: "xhigh".into(),
             mode: BYPASS.into(),
             archived: false,
+            pinned: false,
         }
     }
 
@@ -1386,6 +1509,16 @@ pub mod tests {
         hub.follow_past(vec![Past { updated_at: 7, title: "Ships".into(), ..boats.clone() }]).unwrap();
         assert_eq!(title(&hub), "Ships");
 
+        // The same goes for a pin.
+        let pinned = |hub: &Hub| hub.store.list().unwrap()[0].pinned;
+        hub.pin(&id, true).unwrap();
+        hub.follow_past(vec![Past { updated_at: 7, title: "Ships".into(), ..boats.clone() }]).unwrap();
+        assert!(pinned(&hub));
+        for now in [true, false] {
+            hub.follow_past(vec![Past { updated_at: 7, title: "Ships".into(), pinned: now, ..boats.clone() }]).unwrap();
+            assert_eq!(pinned(&hub), now);
+        }
+
         // Going on works on a copy until the chat has a session of its own.
         let meta = |hub: &Hub| hub.store.list().unwrap()[0].clone();
         assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Copy(_))));
@@ -1395,6 +1528,9 @@ pub mod tests {
         assert!(matches!(hub.request(&meta(&hub)).resume, Some(Resume::Own(id)) if id == "own"));
         hub.follow_past(vec![Past { updated_at: 9, title: "Theirs".into(), ..boats.clone() }]).unwrap();
         assert_eq!((title(&hub), hub.store.list().unwrap().len()), ("Ships".into(), 1));
+        // Pins still come over once it goes on here.
+        hub.follow_past(vec![Past { pinned: true, ..boats.clone() }]).unwrap();
+        assert!(pinned(&hub) && title(&hub) == "Ships");
 
         // Deleted here, it does not come back. Archived over there, it goes.
         hub.delete(&id).await.unwrap();
@@ -1403,5 +1539,33 @@ pub mod tests {
         assert_eq!(meta(&hub).session_id.as_deref(), Some("session of c"));
         hub.follow_past(vec![Past { archived: true, ..other }]).unwrap();
         assert!(hub.store.list().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn a_queued_message_can_join_the_reply_being_written() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "wait", Client::Desktop);
+        for text in ["one", "/two", "enough"] {
+            say(&hub, text, Client::Desktop);
+        }
+        let queue = |hub: &Hub| hub.state.lock().unwrap().queues.get("c").cloned().unwrap_or_default();
+        let ids: Vec<String> = queue(&hub).into_iter().map(|m| m.id).collect();
+        // Commands have to wait for their turn.
+        hub.send_now("c", &ids[1]);
+        assert!(queue(&hub).iter().all(|m| !m.sending));
+        hub.send_now("c", &ids[0]);
+        hub.remove_queued("c", &ids[0]);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnStarted { user: Some(user), .. } if user["parts"][0]["text"] == "one")).await;
+        assert_eq!(queue(&hub).len(), 2);
+        assert_eq!(hub.chats().unwrap()[0].1, true);
+
+        // A mode picked meanwhile reaches the reply too.
+        hub.set_options("c", ChatOptions { mode: "acceptEdits".into(), ..options() }, &Client::Desktop).unwrap();
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEvents { events, .. } if events.iter().any(|e| matches!(e, ProviderEvent::ModeChanged { mode } if mode == "acceptEdits")))).await;
+
+        hub.send_now("c", &ids[2]);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { reply, .. } if message_text(reply) == "/two")).await;
+        let texts: Vec<String> = hub.store.get("c").unwrap().messages.iter().map(message_text).collect();
+        assert_eq!(texts, ["wait", "wait", "one", "one", "enough", "enough", "/two", "/two"]);
     }
 }

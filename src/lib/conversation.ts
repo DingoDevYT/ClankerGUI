@@ -34,9 +34,9 @@ export function applyEvent(message: Message, event: ProviderEvent): Message {
       return { ...message, parts: upsert<Part>(parts, index, { ...old, type: "tool", id, name, parentId, input }) };
     }
     case "toolResult": {
-      const { output, isError, change } = event;
+      const { output, isError, change, media } = event;
       // While a helper works, its tool call only says that it was sent off.
-      return patchTool(event.id, (p) => (p.helper && !p.helper.endedAt ? p : { ...p, output, isError, change }));
+      return patchTool(event.id, (p) => (p.helper && !p.helper.endedAt ? p : { ...p, output, isError, change, ...(media && { media }) }));
     }
     case "helperStarted": {
       const { name, kind, at } = event;
@@ -61,6 +61,27 @@ export function applyEvent(message: Message, event: ProviderEvent): Message {
   }
 }
 
+/** How far back a step can be that is still at work. */
+const REACH = 20;
+
+/**
+ * Adds events to the messages of a chat. A step can end after a message that was sent in between,
+ * so what belongs to a step goes to the reply that has it, and all else to the last one.
+ * The same as `apply_to` in src-tauri/src/conversation.rs.
+ */
+export function applyEvents(messages: Message[], events: ProviderEvent[]): Message[] {
+  const next = [...messages];
+  for (const event of events) {
+    const step = /^(tool|helper)/.test(event.type) && "id" in event ? event.id : null;
+    const parent = "parentId" in event ? event.parentId : null;
+    const has = (m: Message) => m.parts.some((p) => p.type === "tool" && (p.id === step || p.id === parent));
+    const owner = step || parent ? next.slice(-REACH).findLast(has) : undefined;
+    const at = owner ? next.lastIndexOf(owner) : next.length - 1;
+    if (at >= 0) next[at] = applyEvent(next[at], event);
+  }
+  return next.every((message, i) => message === messages[i]) ? messages : next;
+}
+
 export const messageText = (message: Message) =>
   message.parts
     .filter((p) => p.type === "text" && !p.parentId)
@@ -82,6 +103,14 @@ export const recentFolders = (chats: { cwd: string | null }[]) =>
   [...new Set(chats.flatMap((c) => (stylesFolder(c.cwd) ? [] : (projectFolder(c.cwd) ?? []))))].slice(0, 8);
 
 export const isImage = (path: string) => /\.(png|jpe?g|gif|webp)$/i.test(path);
+
+/** What the app can show or play itself. src-tauri/src/media.rs has the same list. */
+export function mediaKind(path: string) {
+  const extension = /\.(\w+)$/.exec(path)?.[1].toLowerCase() ?? "";
+  if (/^(png|jpe?g|gif|webp|avif|bmp|svg)$/.test(extension)) return "image";
+  if (/^(mp4|m4v|mov|webm)$/.test(extension)) return "video";
+  return /^(mp3|wav|ogg|opus|m4a|flac)$/.test(extension) ? "audio" : null;
+}
 
 export const canPreview = (language: string) => language === "html" || language === "svg";
 

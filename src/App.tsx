@@ -13,6 +13,7 @@ import { StyledApp, StyleScope, StyleSlot } from "./components/StyleSlot";
 import { IconButton } from "./components/ui";
 import { WindowControls } from "./components/WindowControls";
 import { closeNight, useNight } from "./lib/overnight";
+import { onPaste } from "./lib/paste";
 import { activeChat, attach, goHome, newChat, start, useApp } from "./lib/store";
 import { useLayout } from "./styles/runtime";
 
@@ -178,6 +179,8 @@ export default function App() {
 
   useEffect(() => {
     if (!useApp.getState().ready) start();
+    addEventListener("paste", onPaste);
+    return () => removeEventListener("paste", onPaste);
   }, []);
 
   if (unpaired) return <PairScreen />;
@@ -190,7 +193,7 @@ export default function App() {
       ) : (
         sidebar && <Sidebar />
       )}
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main className="flex min-w-0 flex-1 flex-col md:min-w-80">
         <header data-tauri-drag-region data-part="header" className={`shrink-0 items-center gap-1 pl-2 ${settingUp && remote ? "hidden" : "flex"} ${phone ? "h-12" : "h-11"} ${remote ? "pr-2" : ""}`}>
           {phone && !home && <IconButton icon={ChevronLeft} label="Home" onClick={goHome} />}
           {(phone || !sidebar) && <IconButton icon={PanelLeft} label="Show sidebar (Ctrl+B)" onClick={toggleSidebar} />}

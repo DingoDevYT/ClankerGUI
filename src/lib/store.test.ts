@@ -54,6 +54,7 @@ const meta = (id: string, patch: Partial<ConversationMeta> = {}): ConversationMe
   cwd: null,
   sessionId: null,
   updatedAt: 1,
+  pinned: false,
   ...patch,
 });
 const text = (value: string): ProviderEvent => ({ type: "textDelta", text: value, parentId: null });
@@ -220,7 +221,7 @@ test("queued messages come back only to the device they were typed on", async ()
   await openIdle("a");
   store.editDraft({ text: "typing" });
   const draft = { text: "queued", attachments: ["a.png"] };
-  server.event({ type: "queue", id: "a", items: [{ id: "q", ...draft }] });
+  server.event({ type: "queue", id: "a", items: [{ id: "q", sending: false, ...draft }] });
   assert.equal(store.activeQueue(get())[0].id, "q");
   store.removeQueued("q");
   assert.deepEqual(sent("remove_queued")[0].params, { conversationId: "a", itemId: "q" });

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { folderName, projectFolder } from "../lib/conversation";
-import { findHelpers, tintFor } from "../lib/crew";
-import { answerPermission } from "../lib/store";
+import { currentParts, findHelpers, tintFor } from "../lib/crew";
+import { answerPermission , useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import type { Conversation, Decision, PermissionRequest } from "../lib/types";
 import { Markdown } from "./Markdown";
@@ -39,7 +39,7 @@ export function PermissionCard({ chat, request }: Props) {
   const answer = (decision: Decision, message?: string) => answerPermission(chat.id, request, decision, message);
   const planning = request.tool === "ExitPlanMode";
   // A plan request is empty itself; the plan is in the tool call it belongs to.
-  const { parts } = chat.messages.at(-1)!;
+  const parts = currentParts(chat.messages, useApp((s) => s.runs[chat.id]));
   const call = parts.find((p) => p.type === "tool" && p.id === request.toolId);
   const helper = call?.parentId && findHelpers(parts, chat.id).find((h) => h.id === call.parentId);
   const plan = planning && (text(call?.type === "tool" ? call.input?.plan : "") || text(request.input.plan));

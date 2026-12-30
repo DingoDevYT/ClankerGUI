@@ -1,4 +1,5 @@
 pub mod claude_cli;
+mod claude_extensions;
 pub mod claude_past;
 #[cfg(test)]
 pub mod fake;
@@ -111,6 +112,8 @@ pub struct TurnRequest {
     pub title: String,
     pub prompt: String,
     pub images: Vec<PathBuf>,
+    /// Where pasted files are kept, which the provider may read without asking.
+    pub pasted: PathBuf,
     pub model: String,
     /// "default", or one of the model's `efforts`.
     pub effort: String,
@@ -139,11 +142,27 @@ pub struct PermissionReply {
     pub message: Option<String>,
 }
 
+/// Something said while a reply is being written.
+pub struct Note {
+    /// A UUID, when the host wants to hear in `ProviderEvent::Heard` that the model has read it.
+    pub id: Option<String>,
+    pub text: String,
+    pub images: Vec<PathBuf>,
+}
+
+/// What can be changed about a chat while a reply is being written.
+pub struct Picked {
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+}
+
 pub struct TurnControl {
     pub cancel: CancellationToken,
     pub replies: UnboundedReceiver<PermissionReply>,
-    /// Text for the model to read at its next step.
-    pub notes: UnboundedReceiver<String>,
+    /// For the model to read after the step it is on.
+    pub notes: UnboundedReceiver<Note>,
+    pub changes: UnboundedReceiver<Picked>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -186,6 +205,10 @@ pub enum ProviderEvent {
     ModeChanged {
         mode: String,
     },
+    /// The model has read this note. What follows answers it too.
+    Heard {
+        id: String,
+    },
     /// `parent_id` is the tool call that started the helper writing this, or None for
     /// the main reply. The same goes for `ToolCall`.
     TextDelta {
@@ -223,6 +246,10 @@ pub enum ProviderEvent {
         output: String,
         is_error: bool,
         change: Option<FileChange>,
+        /// Pictures the tool handed back: `data:` addresses from the provider, which the host
+        /// saves and replaces by paths.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        media: Vec<String>,
     },
     PermissionRequest {
         id: String,

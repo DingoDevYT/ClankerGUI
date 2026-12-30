@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { applyEvent, countLines, findArtifacts, findChanges, folderName, recentFolders, stylesFolder } from "./conversation.ts";
+import { applyEvent, applyEvents, countLines, findArtifacts, findChanges, folderName, recentFolders, stylesFolder } from "./conversation.ts";
 import type { Message, ProviderEvent } from "./types.ts";
 
 const run = (...events: ProviderEvent[]) =>
@@ -12,6 +12,17 @@ const cases = JSON.parse(readFileSync(new URL("../../fixtures/events.json", impo
 for (const { name, events, ...expected } of cases) {
   test(name, () => assert.deepEqual(run(...events), { id: "m", role: "assistant", ...expected }));
 }
+
+test("a step ends in the reply that began it", () => {
+  const step = { type: "tool", id: "t", name: "Bash", parentId: null, input: {} } as const;
+  const messages: Message[] = [{ id: "a", role: "assistant", parts: [step] }, { id: "u", role: "user", parts: [] }, { id: "b", role: "assistant", parts: [] }];
+  const text = (parentId: string | null): ProviderEvent => ({ type: "textDelta", text: "hi", parentId });
+  const [first, , last] = applyEvents(messages, [{ type: "toolResult", id: "t", output: "ok", isError: false, change: null }, text("t"), text(null)]);
+  assert.deepEqual([first.parts[0].type === "tool" && first.parts[0].output, first.parts[1]], ["ok", { type: "text", text: "hi", parentId: "t" }]);
+  assert.deepEqual(last.parts, [{ type: "text", text: "hi" }]);
+  assert.equal(applyEvents(messages, [{ type: "status", text: null }]), messages);
+  assert.deepEqual(applyEvents([], [text(null)]), []);
+});
 
 test("finished code fences and edited pages become artifacts", () => {
   const change = { path: "C:\\site\\index.html", created: true, hunks: [{ oldStart: 0, newStart: 1, lines: ["+a", "-b", " c"] }] };

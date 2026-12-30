@@ -2,12 +2,13 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronDown, ChevronLeft, File, Folder, FolderOpen, type LucideIcon, MessageSquare, Moon, Plus, StickyNote, X, Zap } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { tintColor } from "../mascot/engine";
-import { fileName, isImage, recentFolders } from "../lib/conversation";
-import { savePictures } from "../lib/pictures";
+import { fileName, recentFolders } from "../lib/conversation";
+import { addFiles } from "../lib/paste";
 import { pickFolder } from "../lib/platform";
 import { BLANK, type Choices, findSkills, honestNote, JOBS, listSkills, pickJob, remember, saveLoadout, shortName, suggest, takeOver, toggleTool, toolName, toOptions } from "../lib/setup";
-import { catalogKey, changeSettings, loadCatalog, useApp } from "../lib/store";
+import { activeDraft, catalogKey, changeSettings, editDraft, loadCatalog, useApp } from "../lib/store";
 import type { Catalog, ChatOptions, ChatSetup, Draft, Leave, PaceId } from "../lib/types";
+import { Attachment } from "./Attachment";
 import { LoadoutBar } from "./LoadoutBar";
 import { Mascot } from "./Mascot";
 import { ModelMenu, modelText } from "./ModelMenu";
@@ -77,6 +78,8 @@ function PickOne<T extends string>({ label, options, value, onChange, wide }: Pi
 
 function Stage({ choices, goal, onGoal, onEnter }: { choices: Choices; goal: string; onGoal: (goal: string) => void; onEnter: () => void }) {
   const remote = useApp((s) => s.remote);
+  // Pasted and dropped files wait with the message, so they are here whichever way they came.
+  const { attachments } = useApp(activeDraft);
   const job = JOBS.find((j) => j.id === choices.setup.job);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -90,6 +93,13 @@ function Stage({ choices, goal, onGoal, onEnter }: { choices: Choices; goal: str
       className="flex flex-col items-center gap-3 rounded-[1.75rem] bg-[color-mix(in_oklab,var(--c)_15%,var(--sidebar))] px-3.5 pt-4 pb-3.5 transition-colors duration-500"
     >
       <Mascot form={job?.form ?? "robot"} tint={job?.tint} size={132} follow />
+      {attachments.length > 0 && (
+        <div className="flex w-full flex-wrap items-end gap-2 px-1">
+          {attachments.map((path) => (
+            <Attachment key={path} path={path} onRemove={() => editDraft({ attachments: attachments.filter((p) => p !== path) })} />
+          ))}
+        </div>
+      )}
       <textarea
         autoFocus={!remote}
         rows={1}
@@ -99,6 +109,7 @@ function Stage({ choices, goal, onGoal, onEnter }: { choices: Choices; goal: str
         enterKeyHint="done"
         spellCheck
         aria-label="What should this chat get done?"
+        data-takes-files
         placeholder="What should it get done?"
         className="block field-sizing-content max-h-40 w-full resize-none rounded-[1.3125rem] bg-bg px-[1.1875rem] py-4 text-[1.0625rem] leading-[1.625rem] font-semibold outline-none placeholder:font-medium focus-visible:ring-2 focus-visible:ring-accent"
       />
@@ -136,7 +147,7 @@ function FolderChip({ cwd, onPick }: { cwd: string | null; onPick: (cwd: string 
 }
 
 function FileChip({ path, onRemove }: { path: string; onRemove: () => void }) {
-  const name = isImage(path) && path.includes("\\images\\") ? "Photo" : fileName(path);
+  const name = fileName(path);
   return (
     <button type="button" title={path} aria-label={`Remove ${name}`} onClick={onRemove} className={`${CHIP} ${ON} pr-2.5`}>
       <Icon of={File} />
@@ -148,13 +159,11 @@ function FileChip({ path, onRemove }: { path: string; onRemove: () => void }) {
 
 interface KnowProps {
   choices: Choices;
-  photos: string[];
   onChange: (patch: Partial<Choices>) => void;
   onSetup: (patch: Partial<ChatSetup>) => void;
-  onPhotos: (paths: string[]) => void;
 }
 
-function Know({ choices: { cwd, setup }, photos, onChange, onSetup, onPhotos }: KnowProps) {
+function Know({ choices: { cwd, setup }, onChange, onSetup }: KnowProps) {
   const remote = useApp((s) => s.remote);
   const [noting, setNoting] = useState(false);
   const { files, note } = setup;
@@ -162,11 +171,6 @@ function Know({ choices: { cwd, setup }, photos, onChange, onSetup, onPhotos }: 
     const paths = await open({ directory, multiple: true, defaultPath: cwd ?? undefined });
     if (paths) onSetup({ files: [...new Set([...files, ...paths])] });
   };
-  const addPhotos = (picked: FileList) =>
-    savePictures(picked).then(
-      (paths) => onPhotos([...photos, ...paths]),
-      (error) => useApp.setState({ problem: String(error) }),
-    );
   const label = (
     <>
       <Icon of={Plus} />
@@ -180,9 +184,6 @@ function Know({ choices: { cwd, setup }, photos, onChange, onSetup, onPhotos }: 
         {files.map((path) => (
           <FileChip key={path} path={path} onRemove={() => onSetup({ files: files.filter((f) => f !== path) })} />
         ))}
-        {photos.map((path) => (
-          <FileChip key={path} path={path} onRemove={() => onPhotos(photos.filter((p) => p !== path))} />
-        ))}
         {remote ? (
           <label className={`${CHIP} ${OFF} focus-within:outline-2 focus-within:outline-accent`}>
             {label}
@@ -192,7 +193,7 @@ function Know({ choices: { cwd, setup }, photos, onChange, onSetup, onPhotos }: 
               multiple
               className="sr-only"
               onChange={(e) => {
-                if (e.target.files) addPhotos(e.target.files);
+                if (e.target.files) addFiles([...e.target.files]).catch((error) => useApp.setState({ problem: String(error) }));
                 e.target.value = "";
               }}
             />
@@ -404,7 +405,6 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads = ownThreads
   const chats = useApp((s) => s.chats);
   const ready = useApp((s) => s.status?.ready);
   const [choices, setChoices] = useState<Choices>({ cwd, pace: settings.pace, model: settings.model, effort: settings.effort, setup: BLANK });
-  const [photos, setPhotos] = useState<string[]>([]);
   const { setup } = choices;
   const folder = { ...settings, setup: null, cwd: choices.cwd };
   const key = catalogKey(folder);
@@ -431,7 +431,7 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads = ownThreads
     const { model, effort } = choices;
     // The next chat starts out with the same model, as it does when it is changed inside a chat.
     changeSettings({ model, effort, ...(setup.skills.length && { recentSkills }) });
-    onStart(toOptions(choices, settings, catalog), { text: setup.goal.trim(), attachments: photos });
+    onStart(toOptions(choices, settings, catalog), { text: setup.goal.trim(), attachments: activeDraft(useApp.getState()).attachments });
   };
   return (
     <div className="@container min-h-0 flex-1 overflow-y-auto">
@@ -471,7 +471,7 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads = ownThreads
               </div>
             </Question>
             <Question title="What should it know?">
-              <Know choices={choices} photos={photos} onChange={change} onSetup={changeSetup} onPhotos={setPhotos} />
+              <Know choices={choices} onChange={change} onSetup={changeSetup} />
             </Question>
           </div>
           <div className="@3xl:[&>:first-child]:mt-0">

@@ -14,7 +14,7 @@ export interface Handlers {
 export interface Transport {
   remote: boolean;
   /** Rejects with a plain message. */
-  call<T>(method: string, params?: Record<string, unknown> | ArrayBuffer): Promise<T>;
+  call<T>(method: string, params?: Record<string, unknown> | ArrayBuffer, options?: { headers: Record<string, string> }): Promise<T>;
   connect(handlers: Handlers): Promise<void>;
 }
 

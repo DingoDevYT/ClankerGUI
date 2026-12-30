@@ -5,13 +5,13 @@ use serde_json::json;
 use tokio::select;
 
 use super::{
-    Catalog, Choice, EventSink, FileChange, Provider, ProviderEvent, ProviderInfo, ProviderStatus,
+    Catalog, Choice, EventSink, FileChange, Note, Provider, ProviderEvent, ProviderInfo, ProviderStatus,
     TurnControl, TurnRequest, TurnSummary,
 };
 use crate::store::Settings;
 
 /// Repeats the prompt, for tests. Words in the prompt make it do more: "ask" waits for
-/// permission and repeats why it was refused, "wait" waits to be stopped, "edit" changes
+/// permission and repeats why it was refused, "wait" repeats notes until one says "enough" or it is stopped, "edit" changes
 /// a file and "fail" fails.
 pub struct FakeProvider;
 
@@ -55,7 +55,7 @@ impl Provider for FakeProvider {
             let input = Some(json!({}));
             events(ProviderEvent::ToolCall { id: id.clone(), name: "Edit".into(), parent_id: None, input });
             let change = Some(FileChange { path: EDITED.into(), created: true, hunks: vec![] });
-            events(ProviderEvent::ToolResult { id, output: String::new(), is_error: false, change });
+            events(ProviderEvent::ToolResult { id, output: String::new(), is_error: false, change, media: vec![] });
         }
         if says("ask") {
             events(ProviderEvent::PermissionRequest {
@@ -76,8 +76,19 @@ impl Provider for FakeProvider {
             }
         }
         if says("wait") {
-            control.cancel.cancelled().await;
-            return stopped;
+            loop {
+                select! {
+                    _ = control.cancel.cancelled() => return stopped,
+                    Some(picked) = control.changes.recv() => events(ProviderEvent::ModeChanged { mode: picked.mode }),
+                    Some(Note { id: Some(id), text, .. }) = control.notes.recv() => {
+                        events(ProviderEvent::Heard { id });
+                        events(ProviderEvent::TextDelta { text: text.clone(), parent_id: None });
+                        if text.contains("enough") {
+                            return Ok(TurnSummary::default());
+                        }
+                    }
+                }
+            }
         }
         if says("fail") {
             return Err("It broke.".into());

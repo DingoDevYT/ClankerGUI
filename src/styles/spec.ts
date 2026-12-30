@@ -163,6 +163,7 @@ export const PARTS = {
   reply: "One of Claude's messages",
   answer: "Text in it, with p, ul, table, code and so on inside",
   code: "A block of code",
+  media: "The pictures, video and sound under it",
   steps: "What Claude did between texts",
   step: "One of those: a file read, a command run",
   summary: "Time and tokens under a finished reply",

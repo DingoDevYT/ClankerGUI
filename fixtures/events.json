@@ -336,5 +336,42 @@
    "durationMs": 1200,
    "outputTokens": 42
   }
+ },
+ {
+  "name": "pictures a tool hands back stay with it",
+  "events": [
+   {
+    "type": "toolCall",
+    "id": "p",
+    "name": "mcp__Blender__render",
+    "parentId": null,
+    "input": {}
+   },
+   {
+    "type": "toolResult",
+    "id": "p",
+    "output": "[image]",
+    "isError": false,
+    "change": null,
+    "media": [
+     "C:\\images\\1.png"
+    ]
+   }
+  ],
+  "parts": [
+   {
+    "type": "tool",
+    "id": "p",
+    "name": "mcp__Blender__render",
+    "parentId": null,
+    "input": {},
+    "output": "[image]",
+    "isError": false,
+    "change": null,
+    "media": [
+     "C:\\images\\1.png"
+    ]
+   }
+  ]
  }
 ]

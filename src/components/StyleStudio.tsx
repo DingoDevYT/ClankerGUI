@@ -9,6 +9,7 @@ import { apply, type Look, listOwn, makeLook, useStyle, useStyles } from "../sty
 import { MessageView } from "./MessageView";
 import { Perch } from "./Perch";
 import { PermissionCard } from "./PermissionCard";
+import { Resizer } from "./Resizer";
 import { Button, Icon, IconButton } from "./ui";
 import { WindowControls } from "./WindowControls";
 
@@ -159,6 +160,7 @@ export function StyleStudio({ id }: { id: string }) {
 
   return (
     <section aria-label={`Studio for ${name}`} data-small={small || undefined} className="studio flex flex-col">
+      <Resizer panel="studio" edge="left" />
       <header data-tauri-drag-region className="flex h-11 shrink-0 items-center gap-1 pl-4 max-[60rem]:h-14 max-[60rem]:pr-2">
         <h2 data-tauri-drag-region className="min-w-0 flex-1 truncate text-base font-bold">{name}</h2>
         <IconButton icon={ChevronDown} label={small ? "Show the chat" : "Show more of the app"} onClick={() => setSmall(!small)} className={`min-[60rem]:hidden ${small ? "rotate-180" : ""}`} />

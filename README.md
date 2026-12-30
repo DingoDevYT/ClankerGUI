@@ -23,6 +23,8 @@ This is an early version. The phone app has not been tried on many phones yet.
 ## What it does
 
 - Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
+- Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along.
+- Pictures, video and sound that Claude makes show up right in the chat. Paste or drop anything in: pictures, files, folders, long text.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
@@ -71,9 +73,12 @@ In a fork, make your own key with `npx tauri signer generate -w src-tauri/update
 | `src-tauri/src/providers/mod.rs` | The `Provider` trait, the events every provider sends, and the registry |
 | `src-tauri/src/providers/claude_cli.rs` | Runs `claude`, keeps its process warm, translates its output, Claude's own Remote Control |
 | `src-tauri/src/providers/claude_past.rs` | Finds the chats you already have with Claude Code, and reads their transcripts |
+| `src-tauri/src/providers/claude_extensions.rs` | Gives chats the tool servers you added to the Claude app |
 | `src-tauri/src/remote.rs` | The server for phones: pairing, sign-in, what a phone may do |
 | `src-tauri/src/pace.rs`, `job.rs` | Pace: what Claude is told, and the processor and memory limits Windows enforces |
 | `src-tauri/prompts/` | The words Claude gets on top of its own instructions, for every chat and for each pace |
+| `src-tauri/src/media.rs` | Finds the pictures, video and sound in a chat, and serves them to the page |
+| `src/lib/paste.ts`, `src-tauri/src/clipboard.rs` | Pasting anything, anywhere |
 | `src-tauri/src/setup.rs` | What the setup screen decides: the brief Claude gets, and the permissions it is held to |
 | `src-tauri/src/overnight.rs`, `report.rs` | Overnight mode and the morning report |
 | `src-tauri/src/styles.rs`, `src/styles/` | Styles: the ready-made ones, the file format, and the brief for making your own |

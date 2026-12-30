@@ -2,7 +2,7 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { api } from "./api.ts";
-import { applyEvent, projectFolder } from "./conversation.ts";
+import { applyEvents, projectFolder } from "./conversation.ts";
 import { applyTheme } from "./theme.ts";
 import { type Link, transport } from "./transport.ts";
 import type {
@@ -12,6 +12,7 @@ import type {
   Decision,
   Draft,
   FetchedConversation,
+  Media,
   Message,
   MorningReport,
   OvernightState,
@@ -59,6 +60,8 @@ interface AppState {
   queues: Record<string, QueuedMessage[]>;
   runs: Record<string, RunState>;
   unread: Record<string, boolean>;
+  /** What the replies of open chats show, by chat and message. */
+  media: Record<string, Record<string, Media[]>>;
   raw: Record<string, RawLine[]>;
   overnight: OvernightState | null;
   /** Chats that are in the Claude app right now, with their claude.ai address. */
@@ -122,6 +125,7 @@ export const useApp = create<AppState>()(() => ({
   queues: {},
   runs: {},
   unread: {},
+  media: {},
   raw: {},
   overnight: null,
   remoteLinks: {},
@@ -313,9 +317,35 @@ function fetchChat(id: string) {
         open: { ...s.open, [id]: { ...events.reduce(advance, copy), ...s.chats.find((c) => c.id === id) } },
       })),
     )
+    .then(() => void loadMedia(id))
     .finally(() => fetches.delete(id));
   fetches.set(id, { events, done });
   return done;
+}
+
+/** Finds the pictures, video and sound in a chat. Messages that show the same as before keep their list. */
+async function loadMedia(id: string, latest = false) {
+  const news = await api.media(id, latest).catch(() => null);
+  if (!news) return;
+  set((s) => {
+    const old = s.media[id] ?? {};
+    const found = latest ? { ...old, ...news } : news;
+    const same = (message: string) => JSON.stringify(old[message]) === JSON.stringify(found[message]);
+    const media = Object.fromEntries(Object.keys(found).map((message) => [message, same(message) ? old[message] : found[message]]));
+    return { media: { ...s.media, [id]: media } };
+  });
+}
+
+const MEDIA_DELAY = 1500;
+const looking = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Looks again shortly after a step or a reply is done, since many steps can end at once. */
+function loadMediaSoon(id: string) {
+  if (looking.has(id)) return;
+  looking.set(id, setTimeout(() => {
+    looking.delete(id);
+    if (get().open[id]) loadMedia(id, true);
+  }, MEDIA_DELAY));
 }
 
 const fetchQuietly = (id: string) => fetchChat(id).catch((error) => console.warn("Could not load a chat", error));
@@ -338,6 +368,8 @@ function changeMeta(id: string, patch: Partial<ConversationMeta>, save: () => Pr
 export const renameChat = (id: string, title: string) =>
   changeMeta(id, { title }, () => api.renameConversation(id, title));
 
+export const pinChat = (id: string, pinned: boolean) => changeMeta(id, { pinned }, () => api.pinConversation(id, pinned));
+
 export const deleteChat = (id: string) => api.deleteConversation(id).catch(report);
 
 function forgetChat(id: string) {
@@ -350,6 +382,7 @@ function forgetChat(id: string) {
     queues: omit(s.queues, id),
     drafts: omit(s.drafts, id),
     unread: omit(s.unread, id),
+    media: omit(s.media, id),
   }));
 }
 
@@ -410,7 +443,7 @@ export function submitDraft() {
   const options = pickOptions(chatOptions(state));
   if (!state.runs[id]) {
     const title = draft.text.split("\n")[0] || "New chat";
-    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), messages: [], seq: 0 };
+    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, messages: [], seq: 0 };
     // Named after the chat, so `advance` can swap this stand-in for the real message.
     const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
     set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
@@ -430,6 +463,12 @@ export function submitDraft() {
 export function removeQueued(itemId: string) {
   const { activeId } = get();
   if (activeId) api.removeQueued(activeId, itemId).catch(report);
+}
+
+/** Lets the reply being written read a queued message, instead of keeping it for the next one. */
+export function sendNow(itemId: string) {
+  const { activeId } = get();
+  if (activeId) api.sendNow(activeId, itemId).catch(report);
 }
 
 /** Puts a chat in the Claude app, or takes it out again. */
@@ -495,6 +534,7 @@ function receiveTurn(event: TurnEvent) {
     const chat = open[id];
     return { chats, open: chat && !fetching ? { ...open, [id]: advance(chat, event) } : open, ...trackRun(s, id, event) };
   });
+  if (event.type === "turnEnded" || (event.type === "turnEvents" && event.events.some((e) => e.type === "toolResult"))) loadMediaSoon(id);
   if (event.type === "turnEvents" && event.events.some((e) => e.type === "permissionRequest")) {
     alertUser(id, "Needs your permission");
   }
@@ -521,9 +561,8 @@ function advance(chat: FetchedConversation, event: TurnEvent): FetchedConversati
       return { ...chat, messages: [...messages.filter((m) => m.id !== chat.id), ...(user ? [user] : []), reply] };
     }
     case "turnEvents": {
-      const last = messages.at(-1);
-      const reply = last && event.seq > chat.seq ? event.events.reduce(applyEvent, last) : last;
-      return reply && reply !== last ? { ...chat, messages: [...messages.slice(0, -1), reply] } : chat;
+      const next = event.seq > chat.seq ? applyEvents(messages, event.events) : messages;
+      return next === messages ? chat : { ...chat, messages: next };
     }
     case "turnEnded":
       return { ...chat, messages: messages.map((m) => (m.id === event.reply.id ? event.reply : m)) };

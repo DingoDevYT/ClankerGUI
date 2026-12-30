@@ -9,12 +9,12 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::{
         DefaultBodyLimit, Path, Request, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderName, HeaderValue, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -31,7 +31,7 @@ use tokio::{
     process::Command,
     select,
     sync::mpsc::{Sender, channel},
-    task::JoinHandle,
+    task::{JoinHandle, spawn_blocking},
     time::{Instant, interval, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
@@ -40,7 +40,7 @@ use crate::{
     PREVIEW_CONNECTIONS, PREVIEW_CSP,
     conversation::{has_attachment, has_change},
     hub::{Client, Hub, SendRequest},
-    image_url, read_text,
+    read_text,
     store::Device,
     styles::{ADDON_HEADERS, Styles},
     util::{now_ms, random},
@@ -61,7 +61,7 @@ const NOT_PAIRED: u16 = 4401;
 const NO_SIGN_IN: u16 = 4408;
 
 const APP_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-    img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+    img-src 'self' data: blob:; media-src 'self'; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
     object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// Finds a file of the web app, with its content type.
@@ -336,6 +336,7 @@ fn router(server: Arc<Server>) -> Router {
         .route("/ws", get(socket))
         .route("/preview/{id}", get(preview))
         .route("/addon/{id}", get(addon))
+        .route("/media/{id}", get(media))
         .route("/health", get(async || Json(json!({ "app": "clankergui" }))))
         .fallback(get(page))
         .layer(from_fn_with_state(server.clone(), guard))
@@ -382,6 +383,13 @@ async fn addon(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Res
         Some(html) => (ADDON_HEADERS, html).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// The id is as good as a key: only a signed-in phone is told it.
+async fn media(State(server): State<Arc<Server>>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let range = headers.get(header::RANGE).and_then(|range| range.to_str().ok()).map(String::from);
+    let read = spawn_blocking(move || server.hub.shelf.serve(&id, range.as_deref())).await;
+    read.map_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response(), |file| file.map(Body::from))
 }
 
 #[derive(Deserialize)]
@@ -573,6 +581,7 @@ impl Server {
                 Ok(json!(hub.send(conversation_id, draft, Some(options), client.clone())?))
             }
             "remove_queued" => Ok(json!(hub.remove_queued(&text("conversationId")?, &text("itemId")?))),
+            "send_now" => Ok(json!(hub.send_now(&text("conversationId")?, &text("itemId")?))),
             "stop_message" => Ok(json!(hub.stop(&text("conversationId")?))),
             "answer_permission" => {
                 let (decision, message) = (arg(params, "decision")?, arg(params, "message")?);
@@ -588,11 +597,14 @@ impl Server {
                 let bytes = STANDARD.decode(text("data")?).map_err(|_| "Expected image data.")?;
                 Ok(json!(hub.save_image(&bytes)?))
             }
-            "image_data" => {
+            // Only what the chat itself names or shows, so this cannot be used to look around the PC.
+            "media" => Ok(json!(hub.media(&text("conversationId")?, arg(params, "latest")?)?)),
+            "media_file" => {
                 let path = text("path")?;
                 hub.check_file(&path, has_attachment)?;
-                Ok(json!(image_url(path.as_ref())))
+                Ok(json!(hub.shelf.put(path.as_ref())))
             }
+            "pin_conversation" => Ok(json!(hub.pin(&text("id")?, arg(params, "pinned")?)?)),
             "read_text_file" => {
                 let path = text("path")?;
                 hub.check_file(&path, has_change)?;
@@ -644,9 +656,9 @@ mod tests {
         let length = body.len();
         let request = format!("{start} HTTP/1.1\r\n{headers}Connection: close\r\nContent-Length: {length}\r\n\r\n{body}");
         stream.write_all(request.as_bytes()).await.unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).await.unwrap();
-        response
+        let mut response = vec![];
+        stream.read_to_end(&mut response).await.unwrap();
+        String::from_utf8_lossy(&response).into_owned()
     }
 
     async fn dial(server: &Server, host: &str, origin: Option<&str>) -> Result<Socket, Error> {
@@ -858,6 +870,7 @@ mod tests {
             session_id: None,
             updated_at: 1,
             setup: None,
+            pinned: false,
         };
         let messages = vec![
             json!({ "role": "user", "parts": [{ "type": "text", "text": path("secret.txt") }], "attachments": [path("shown.png")] }),
@@ -883,13 +896,17 @@ mod tests {
 
         let file = |name: &str| json!({ "path": path(name) });
         assert_eq!(call(&mut phone, "read_text_file", file("page.html")).await, Ok(json!("<b>hi</b>")));
-        assert!(call(&mut phone, "image_data", file("shown.png")).await.unwrap().is_string());
+        let id = call(&mut phone, "media_file", file("shown.png")).await.unwrap();
+        let host = format!("Host: {}\r\n", server.hosts[0]);
+        let picture = http(&server, &format!("GET /media/{}", id.as_str().unwrap()), &host, "").await;
+        assert!(picture.starts_with("HTTP/1.1 200") && picture.contains("image/png"), "{picture}");
+        assert!(http(&server, "GET /media/guess", &host, "").await.starts_with("HTTP/1.1 404"));
         let around = json!({ "path": folder.join("x").join("..").join("page.html") });
         for refused in [file("secret.txt"), file("shown.png"), file("PAGE.html"), around, json!({ "path": "C:/Windows/win.ini" })] {
             assert!(call(&mut phone, "read_text_file", refused.clone()).await.is_err(), "{refused}");
         }
         for refused in [file("own.png"), file("page.html"), file("SHOWN.png"), json!({ "path": "\\\\evil\\share\\a.png" })] {
-            assert!(call(&mut phone, "image_data", refused.clone()).await.is_err(), "{refused}");
+            assert!(call(&mut phone, "media_file", refused.clone()).await.is_err(), "{refused}");
         }
 
         let options = |mode: &str, cwd: Value| {

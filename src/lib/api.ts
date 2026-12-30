@@ -4,6 +4,7 @@ import type {
   ChatOptions,
   Decision,
   FetchedConversation,
+  Media,
   MorningReport,
   OvernightPlan,
   Pairing,
@@ -19,18 +20,23 @@ const call = <T>(method: string, params?: Record<string, unknown> | ArrayBuffer)
 const base64 = (bytes: ArrayBuffer) =>
   btoa(new Uint8Array(bytes).reduce((text, byte) => text + String.fromCharCode(byte), ""));
 
+/** The address of a picture, video or sound the backend gave an id. */
+export const mediaUrl = (id: string) => (transport.remote ? "/media/" : "http://media.localhost/") + id;
+
 export const api = {
   providerStatus: (provider: string) => call<ProviderStatus>("provider_status", { provider }),
   providerCatalog: (provider: string, cwd: string) => call<Catalog>("provider_catalog", { provider, cwd }),
 
   getConversation: (id: string) => call<FetchedConversation>("get_conversation", { id }),
   renameConversation: (id: string, title: string) => call<void>("rename_conversation", { id, title }),
+  pinConversation: (id: string, pinned: boolean) => call<void>("pin_conversation", { id, pinned }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
   setChatOptions: (conversationId: string, options: ChatOptions) =>
     call<void>("set_chat_options", { conversationId, options }),
 
   sendMessage: (request: SendRequest) => call<void>("send_message", { request }),
   removeQueued: (conversationId: string, itemId: string) => call<void>("remove_queued", { conversationId, itemId }),
+  sendNow: (conversationId: string, itemId: string) => call<void>("send_now", { conversationId, itemId }),
   stopMessage: (conversationId: string) => call<void>("stop_message", { conversationId }),
   /** `message` tells Claude what to do instead of a declined action. */
   answerPermission: (conversationId: string, requestId: string, decision: Decision, message: string | null) =>
@@ -39,7 +45,14 @@ export const api = {
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
 
   saveImage: (bytes: ArrayBuffer) => call<string>("save_image", transport.remote ? { data: base64(bytes) } : bytes),
-  imageData: (path: string) => call<string | null>("image_data", { path }),
+  /** For a file that was pasted without a place of its own. Headers only hold plain text, so its name is encoded. */
+  saveFile: (name: string, bytes: ArrayBuffer) =>
+    transport.call<string>("save_file", bytes, { headers: { name: base64(new TextEncoder().encode(name).buffer as ArrayBuffer) } }),
+  /** Where files that were copied in Explorer are. */
+  copiedFiles: () => call<string[]>("copied_files"),
+  /** What each reply of a chat shows, by message; `latest` looks at the last few only. */
+  media: (conversationId: string, latest: boolean) => call<Record<string, Media[]>>("media", { conversationId, latest }),
+  mediaFile: (path: string) => call<string | null>("media_file", { path }),
   readTextFile: (path: string) => call<string>("read_text_file", { path }),
   /** Resolves to the address to put in the frame. */
   setPreview: (html: string) => call<string>("set_preview", { html }),

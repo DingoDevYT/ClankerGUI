@@ -4,6 +4,32 @@ use serde_json::{Value, json};
 
 use crate::providers::ProviderEvent;
 
+/// How far back a step can be that is still at work.
+const REACH: usize = 20;
+
+/// Adds one event to the messages of a chat. A step can end after a message that was sent in
+/// between, so what belongs to a step goes to the reply that has it, and all else to the last one.
+/// The same as `applyEvents` in src/lib/conversation.ts.
+pub fn apply_to(messages: &mut [Value], event: &ProviderEvent) {
+    let (id, parent) = match event {
+        ProviderEvent::ToolCall { id, parent_id, .. } => (Some(id), parent_id.as_ref()),
+        ProviderEvent::ToolResult { id, .. }
+        | ProviderEvent::HelperStarted { id, .. }
+        | ProviderEvent::HelperFinished { id, .. } => (Some(id), None),
+        ProviderEvent::TextDelta { parent_id, .. } | ProviderEvent::ThinkingDelta { parent_id, .. } => (None, parent_id.as_ref()),
+        _ => (None, None),
+    };
+    let has = |message: &Value| {
+        let mut steps = message["parts"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool");
+        steps.any(|step| [id, parent].into_iter().flatten().any(|id| step["id"] == id.as_str()))
+    };
+    let first = messages.len().saturating_sub(REACH);
+    let owner = if id.or(parent).is_some() { messages[first..].iter().rposition(has).map(|at| first + at) } else { None };
+    if let Some(message) = owner.or(messages.len().checked_sub(1)).map(|at| &mut messages[at]) {
+        apply_event(message, event);
+    }
+}
+
 /// Adds one event to the assistant message being written. The same as `applyEvent` in
 /// src/lib/conversation.ts; fixtures/events.json holds both to it.
 pub fn apply_event(message: &mut Value, event: &ProviderEvent) {
@@ -25,13 +51,16 @@ pub fn apply_event(message: &mut Value, event: &ProviderEvent) {
                 part["input"] = input.clone();
             }
         }
-        ProviderEvent::ToolResult { id, output, is_error, change } => {
+        ProviderEvent::ToolResult { id, output, is_error, change, media } => {
             // While a helper works, its tool call only says that it was sent off.
             let done = |p: &&mut Value| p.get("helper").is_none_or(|h| !h["endedAt"].is_null());
             for part in parts.iter_mut().filter(|p| is_tool(p, id)).filter(done) {
                 part["output"] = json!(output);
                 part["isError"] = json!(is_error);
                 part["change"] = json!(change);
+                if !media.is_empty() {
+                    part["media"] = json!(media);
+                }
             }
         }
         ProviderEvent::HelperStarted { id, name, kind, at } => {
@@ -138,6 +167,21 @@ mod tests {
             case.events.iter().for_each(|event| apply_event(&mut message, event));
             assert_eq!(message, expected, "{}", case.name);
         }
+    }
+
+    #[test]
+    fn a_step_ends_in_the_reply_that_began_it() {
+        let step = json!({ "type": "tool", "id": "t", "name": "Bash", "parentId": null, "input": {} });
+        let reply = |id: &str, parts: Value| json!({ "id": id, "role": "assistant", "parts": parts });
+        let mut messages = [reply("a", json!([step])), json!({ "id": "u", "role": "user", "parts": [] }), reply("b", json!([]))];
+        let result = ProviderEvent::ToolResult { id: "t".into(), output: "ok".into(), is_error: false, change: None, media: vec![] };
+        let text = |parent: Option<&str>| ProviderEvent::TextDelta { text: "hi".into(), parent_id: parent.map(String::from) };
+        for event in [result, text(Some("t")), text(None)] {
+            apply_to(&mut messages, &event);
+        }
+        assert_eq!((&messages[0]["parts"][0]["output"], &messages[0]["parts"][1]["text"]), (&json!("ok"), &json!("hi")));
+        assert_eq!(messages[2]["parts"], json!([{ "type": "text", "text": "hi" }]));
+        apply_to(&mut [], &text(None));
     }
 
     #[test]

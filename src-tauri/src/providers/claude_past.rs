@@ -18,10 +18,11 @@ use serde_json::{Value, json};
 
 use super::{
     ProviderEvent,
-    claude_cli::{Translator, mode_id},
+    claude_cli::{Translator, mode_id, pictures},
 };
 use crate::{
     conversation::{apply_event, title},
+    images,
     setup::usual,
 };
 
@@ -48,6 +49,7 @@ pub struct Past {
     pub mode: String,
     /// Put away in the Claude app.
     pub archived: bool,
+    pub pinned: bool,
 }
 
 /// How the Claude app describes one of its chats.
@@ -63,6 +65,8 @@ struct Entry {
     effort: Option<String>,
     permission_mode: Option<String>,
     is_archived: Option<bool>,
+    /// What the Claude app calls pinned.
+    is_starred: Option<bool>,
 }
 
 /// A line of what was typed in a terminal.
@@ -137,6 +141,7 @@ fn app_chat(text: &str, configs: &[PathBuf]) -> Option<Vec<Past>> {
             effort: entry.effort.unwrap_or_else(usual),
             mode: mode_id(entry.permission_mode.as_deref().unwrap_or("default")),
             archived: entry.is_archived.unwrap_or_default(),
+            pinned: entry.is_starred.unwrap_or_default(),
         })
     };
     Some(chat().into_iter().collect())
@@ -157,6 +162,7 @@ fn terminal_chats(text: &str, configs: &[PathBuf]) -> Option<Vec<Past>> {
             effort: usual(),
             mode: mode_id("default"),
             archived: false,
+            pinned: false,
         });
         past.updated_at = past.updated_at.max(typed.timestamp as i64);
         // A command such as /model says nothing about the chat.
@@ -300,15 +306,15 @@ fn latest_branch(lines: &[Line]) -> Vec<&Line> {
     kept.map(|(_, line)| line).collect()
 }
 
-/// The messages of a chat, as ClankerGUI keeps them.
-pub fn messages(transcript: &Path) -> Result<Vec<Value>, String> {
+/// The messages of a chat, as ClankerGUI keeps them. Pictures the owner sent go into `folder`.
+pub fn messages(transcript: &Path, folder: &Path) -> Result<Vec<Value>, String> {
     let failed = |e| format!("Could not read this chat from Claude Code: {e}");
     let mut file = File::open(transcript).map_err(failed)?;
     let lines = lines(&file).map_err(failed)?;
     let shown = latest_branch(&lines);
     let prompts: Vec<usize> = shown.iter().enumerate().filter(|(_, line)| line.prompt).map(|(i, _)| i).collect();
     let first = prompts.len().checked_sub(MAX_TURNS).map_or(0, |skipped| prompts[skipped]);
-    let mut reading = Reading::default();
+    let mut reading = Reading { folder: folder.into(), ..Default::default() };
     let mut bytes = vec![];
     for line in &shown[first..] {
         bytes.resize(line.length, 0);
@@ -355,6 +361,7 @@ struct Reading {
     /// Helpers still at work, with the message they were sent from.
     helpers: HashMap<String, usize>,
     last: i64,
+    folder: PathBuf,
 }
 
 impl Reading {
@@ -386,16 +393,11 @@ impl Reading {
         if origin["kind"].as_str().is_some_and(|kind| kind != "human") || text.starts_with("<local-command") {
             return;
         }
-        let pictures = content.as_array().into_iter().flatten().filter(|block| block["type"] == "image").count();
-        let pictures = match pictures {
-            0 => String::new(),
-            1 => "[1 picture]".into(),
-            count => format!("[{count} pictures]"),
-        };
-        let text = [text, pictures].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
-        if !text.is_empty() {
+        let pictures: Vec<PathBuf> =
+            pictures(content).iter().filter_map(|address| images::save_address(&self.folder, address)).collect();
+        if !text.is_empty() || !pictures.is_empty() {
             let parts = json!([{ "type": "text", "text": text }]);
-            self.messages.push(json!({ "id": id, "role": "user", "parts": parts, "attachments": [] }));
+            self.messages.push(json!({ "id": id, "role": "user", "parts": parts, "attachments": pictures }));
             self.translator = Translator::default();
         }
     }
@@ -406,7 +408,9 @@ impl Reading {
             return;
         }
         if self.messages.last().is_none_or(|message| message["role"] == "user") {
-            self.messages.push(reply(id, json!([])));
+            let mut reply = reply(id, json!([]));
+            reply["startedAt"] = json!(self.last);
+            self.messages.push(reply);
         }
         let place = self.messages.len() - 1;
         for event in events {
@@ -431,8 +435,10 @@ impl Reading {
         let Some(place) = self.messages.len().checked_sub(1) else { return };
         let result = json!({ "message": line["message"], "tool_use_result": line["toolUseResult"] });
         for mut event in self.translator.tool_results(&result) {
-            let ProviderEvent::ToolResult { id, output, is_error, .. } = &mut event else { continue };
+            let ProviderEvent::ToolResult { id, output, is_error, media, .. } = &mut event else { continue };
             *output = shorter(output);
+            // There can be thousands of screenshots, and the transcript already holds them.
+            media.clear();
             if self.helpers.contains_key(id) {
                 // One in the background has only been sent off, and reports back later.
                 if line["toolUseResult"]["isAsync"] != true {
@@ -550,6 +556,10 @@ pub mod tests {
         write(&[said(1, 0, text), wrote(2, 1, json!({ "type": "text", "text": "Sure." }))])
     }
 
+    fn read(transcript: &Path) -> Result<Vec<Value>, String> {
+        messages(transcript, transcript.parent().unwrap())
+    }
+
     fn texts(messages: &[Value]) -> Vec<String> {
         let text = |m: &Value| format!("{}: {}", m["role"].as_str().unwrap(), crate::conversation::message_text(m));
         messages.iter().map(text).collect()
@@ -558,7 +568,7 @@ pub mod tests {
     #[test]
     fn a_transcript_becomes_messages() {
         let text = |text: &str| json!({ "type": "text", "text": text });
-        let chat = messages(&write(&[
+        let chat = read(&write(&[
             r#"{"type":"api-request-blob","message":{"uuid":"x"}}"#.into(),
             said(1, 0, "<system-reminder>Not theirs</system-reminder>\nFix it"),
             wrote(2, 1, text("Looking")),
@@ -569,20 +579,22 @@ pub mod tests {
             line(7, 6, "user", json!({ "isMeta": true, "message": { "content": "Nobody said this" } })),
             line(8, 7, "user", json!({ "message": { "content": "From another chat" }, "origin": { "kind": "peer" } })),
             line(9, 8, "user", json!({ "message": { "content": "<command-name>/model</command-name><command-args>opus</command-args>" } })),
-            line(10, 9, "user", json!({ "message": { "content": [{ "type": "image" }, text("Look")] } })),
+            line(10, 9, "user", json!({ "message": { "content": [{ "type": "image", "source": { "media_type": "image/png", "data": "iVBORwE=" } }, text("Look")] } })),
         ]))
         .unwrap();
-        let said = ["user: Fix it", "assistant: Looking", "user: Also this", "assistant: Both done", "user: /model opus", "user: Look\n\n[1 picture]"];
+        let said = ["user: Fix it", "assistant: Looking", "user: Also this", "assistant: Both done", "user: /model opus", "user: Look"];
         assert_eq!(texts(&chat), said);
         let tool = &chat[1]["parts"][1];
         assert_eq!((&tool["name"], &tool["input"]["command"], &tool["isError"]), (&json!("Bash"), &json!("ls"), &json!(false)));
         assert!(tool["output"].as_str().unwrap().len() < 5_000);
+        assert!(Path::new(chat[5]["attachments"][0].as_str().unwrap()).is_file());
+        assert_eq!(chat[1]["startedAt"], json!(milliseconds("2026-12-30T00:00:02Z").unwrap()));
     }
 
     #[test]
     fn only_the_branch_that_was_kept_shows() {
         let text = |text: &str| json!({ "type": "text", "text": text });
-        let chat = messages(&write(&[
+        let chat = read(&write(&[
             said(1, 0, "One"),
             wrote(2, 1, text("1")),
             said(3, 2, "Taken back"),
@@ -596,7 +608,7 @@ pub mod tests {
         .unwrap();
         assert_eq!(texts(&chat), ["user: One", "assistant: 1", "user: Two", "assistant: 2", "user: Three"]);
         // With a piece missing, nothing before it is left out.
-        let gap = messages(&write(&[said(1, 0, "Early"), said(3, 2, "Late")])).unwrap();
+        let gap = read(&write(&[said(1, 0, "Early"), said(3, 2, "Late")])).unwrap();
         assert_eq!(texts(&gap), ["user: Early", "user: Late"]);
     }
 
@@ -604,7 +616,7 @@ pub mod tests {
     fn helpers_keep_their_reports() {
         let send = |id: &str| json!({ "type": "tool_use", "id": id, "name": "Agent", "input": { "description": id, "subagent_type": "Explore" } });
         let note = "<task-notification>\n<tool-use-id>back</tool-use-id>\n<status>failed</status>\n<summary>s</summary>\n<result>Broke</result>\n</task-notification>";
-        let chat = messages(&write(&[
+        let chat = read(&write(&[
             said(1, 0, "Go"),
             wrote(2, 1, send("here")),
             result(3, 2, "here", "Found", json!({ "status": "completed" })),
@@ -624,10 +636,10 @@ pub mod tests {
     #[test]
     fn a_long_chat_keeps_its_end() {
         let long: Vec<String> = (1..=MAX_TURNS as u32 + 5).map(|i| said(i, i - 1, &i.to_string())).collect();
-        let chat = messages(&write(&long)).unwrap();
+        let chat = read(&write(&long)).unwrap();
         assert_eq!((chat.len(), &chat[1]["parts"][0]["text"]), (MAX_TURNS + 1, &json!("6")));
         assert!(texts(&chat)[0].contains("latest part"));
-        assert_eq!(messages(&write(&[])).unwrap().len(), 1);
+        assert_eq!(read(&write(&[])).unwrap().len(), 1);
     }
 
     #[test]
@@ -642,7 +654,7 @@ pub mod tests {
         let entry = |id: &str, session: &str| {
             let entry = json!({
                 "sessionId": id, "cliSessionId": session, "cwd": "C:\\my game", "title": "Boats", "lastActivityAt": 5,
-                "model": "claude-opus-5-6", "effort": "xhigh", "permissionMode": "default", "isArchived": false,
+                "model": "claude-opus-5-6", "effort": "xhigh", "permissionMode": "default", "isArchived": false, "isStarred": id == "local_a",
             });
             fs::write(app.join(format!("account/org/{id}.json")), entry.to_string()).unwrap();
         };
@@ -659,6 +671,7 @@ pub mod tests {
         let found = finder.find();
         let seen: Vec<_> = found.iter().map(|p| (p.key.as_str(), p.title.as_str(), p.updated_at, p.effort.as_str(), p.mode.as_str())).collect();
         assert_eq!(seen, [("local_a", "Boats", 5, "xhigh", "manual"), ("s2", "Fix the sails", 4, "default", "manual")]);
+        assert_eq!((found[0].pinned, found[1].pinned), (true, false));
         // A file that is being written keeps what was known.
         fs::write(app.join("account/org/local_a.json"), "{ half").unwrap();
         assert_eq!(finder.find(), found);

@@ -1,4 +1,4 @@
-import { rememberThumbnail } from "../components/Attachment";
+import { rememberPicture } from "../components/Attachment";
 import { api } from "./api";
 
 const MAX_SIDE = 2000;
@@ -24,9 +24,7 @@ export const savePictures = (files: Iterable<File>) =>
       .map(async (file) => {
         const small = await shrink(file);
         const path = await api.saveImage(await small.arrayBuffer());
-        const reader = new FileReader();
-        reader.onload = () => rememberThumbnail(path, reader.result as string);
-        reader.readAsDataURL(small);
+        rememberPicture(path, small);
         return path;
       }),
   );

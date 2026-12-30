@@ -83,6 +83,8 @@ pub struct ConversationMeta {
     pub updated_at: i64,
     /// None when the setup screen was skipped.
     pub setup: Option<ChatSetup>,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -106,6 +108,8 @@ pub struct Origin {
     pub following: bool,
     /// The state of the transcript when its messages were read.
     pub read: Option<String>,
+    /// Whether it is pinned over there.
+    pub pinned: bool,
 }
 
 /// A paired phone.
@@ -117,7 +121,7 @@ pub struct Device {
     pub last_seen_at: Option<i64>,
 }
 
-const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort";
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned";
 
 fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
     Ok(ConversationMeta {
@@ -133,6 +137,7 @@ fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
         // One that cannot be read asks about everything, rather than leaving the chat without limits.
         setup: row.get::<_, Option<String>>(9)?.map(|json| serde_json::from_str(&json).unwrap_or_default()),
         effort: row.get(10)?,
+        pinned: row.get(11)?,
     })
 }
 
@@ -162,7 +167,8 @@ impl Store {
                  updated_at INTEGER NOT NULL,
                  messages TEXT NOT NULL,
                  setup TEXT,
-                 effort TEXT NOT NULL DEFAULT 'default'
+                 effort TEXT NOT NULL DEFAULT 'default',
+                 pinned INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
@@ -180,10 +186,17 @@ impl Store {
                  transcript TEXT NOT NULL,
                  title TEXT NOT NULL,
                  following INTEGER NOT NULL,
-                 read TEXT
+                 read TEXT,
+                 pinned INTEGER NOT NULL DEFAULT 0
              );",
         )
         .map_err(text)?;
+        for table in ["conversations", "origins"] {
+            if db.prepare(&format!("SELECT pinned FROM {table}")).is_err() {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"))
+                    .map_err(text)?;
+            }
+        }
         // Databases from before chats had a pace.
         if db.prepare("SELECT pace FROM conversations").is_err() {
             db.execute_batch("ALTER TABLE conversations ADD COLUMN pace TEXT NOT NULL DEFAULT 'balanced'")
@@ -222,7 +235,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
                 [id],
-                |row| Ok((read_meta(row)?, row.get(11)?)),
+                |row| Ok((read_meta(row)?, row.get(12)?)),
             )
             .optional()
             .map_err(text)?;
@@ -249,7 +262,7 @@ impl Store {
         self.run(
             &format!(
                 "INSERT OR REPLACE INTO conversations ({META}, messages)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"
             ),
             params![
                 m.id,
@@ -263,6 +276,7 @@ impl Store {
                 m.updated_at,
                 m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
                 m.effort,
+                m.pinned,
                 serde_json::to_string(&conversation.messages).map_err(text)?
             ],
         )
@@ -272,7 +286,7 @@ impl Store {
     pub fn save_meta(&self, m: &ConversationMeta) -> Result<(), String> {
         self.run(
             "UPDATE conversations SET title = ?2, provider = ?3, model = ?4, mode = ?5, pace = ?6, cwd = ?7,
-                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11 WHERE id = ?1",
+                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12 WHERE id = ?1",
             params![
                 m.id,
                 m.title,
@@ -285,6 +299,7 @@ impl Store {
                 m.updated_at,
                 m.setup.as_ref().map(serde_json::to_string).transpose().map_err(text)?,
                 m.effort,
+                m.pinned,
             ],
         )
     }
@@ -297,7 +312,7 @@ impl Store {
     pub fn origins(&self) -> Result<Vec<Origin>, String> {
         let db = self.0.lock().unwrap();
         let mut query = db
-            .prepare("SELECT key, chat, session_id, transcript, title, following, read FROM origins")
+            .prepare("SELECT key, chat, session_id, transcript, title, following, read, pinned FROM origins")
             .map_err(text)?;
         let rows = query.query_map([], |row| {
             Ok(Origin {
@@ -308,6 +323,7 @@ impl Store {
                 title: row.get(4)?,
                 following: row.get(5)?,
                 read: row.get(6)?,
+                pinned: row.get(7)?,
             })
         });
         rows.map_err(text)?.collect::<Result<_, _>>().map_err(text)
@@ -318,10 +334,11 @@ impl Store {
     }
 
     pub fn save_origin(&self, origin: &Origin) -> Result<(), String> {
-        let Origin { key, chat, session_id, transcript, title, following, read } = origin;
+        let Origin { key, chat, session_id, transcript, title, following, read, pinned } = origin;
         self.run(
-            "INSERT OR REPLACE INTO origins VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![key, chat, session_id, transcript, title, following, read],
+            "INSERT OR REPLACE INTO origins (key, chat, session_id, transcript, title, following, read, pinned)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![key, chat, session_id, transcript, title, following, read, pinned],
         )
     }
 
@@ -434,6 +451,7 @@ mod tests {
                 session_id: None,
                 updated_at: 1,
                 setup: None,
+                pinned: true,
             },
             messages: vec![json!({ "role": "user", "text": "héllo 🤖" })],
         };

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { chatLook, findHelpers, tintFor } from "../lib/crew";
+import { chatLook, currentParts, findHelpers, tintFor } from "../lib/crew";
 import { useApp } from "../lib/store";
 import type { Conversation } from "../lib/types";
 import { useLayout } from "../styles/runtime";
@@ -13,9 +13,10 @@ const CHEER = 2600;
 /** Clank, standing on the message box and showing what this chat is doing. */
 export function Perch({ chat }: { chat: Conversation }) {
   const look = useApp(useShallow((s) => chatLook(s, chat.id)));
-  const startedAt = useApp((s) => s.runs[chat.id]?.startedAt);
+  const run = useApp((s) => s.runs[chat.id]);
+  const startedAt = run?.startedAt;
   const last = chat.messages.at(-1)!;
-  const helpers = useMemo(() => findHelpers(last.parts, chat.id), [last, chat.id]);
+  const helpers = useMemo(() => findHelpers(currentParts(chat.messages, run), chat.id), [chat.messages, startedAt, chat.id]);
   const clank = useLayout("clank");
   const conveyor = useLayout("conveyor");
   const [cheering, setCheering] = useState(false);

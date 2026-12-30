@@ -14,6 +14,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it | yes |
 | `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running | yes |
 | `remove_queued` | `conversationId, itemId` | nothing | yes |
+| `send_now` | `conversationId, itemId` | nothing; the running reply reads the queued message after its current step | yes |
 | `stop_message` | `conversationId` | nothing | yes |
 | `answer_permission` | `conversationId, requestId, decision, message: string or null` | nothing | yes |
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
@@ -21,7 +22,11 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `delete_conversation` | `id` | nothing | yes |
 | `save_settings` | `settings` | nothing | theme, model, mode, pace, `loadouts` and `recentSkills` only |
 | `save_image` | raw bytes on desktop, `{ data }` in base64 on phones | path | yes |
-| `image_data` | `path` | data URL or null | files attached in a chat only |
+| `save_file` | raw bytes, with the name in base64 as the header `name` | path | no |
+| `copied_files` | | paths of files copied in Explorer | no |
+| `media` | `conversationId, latest` | `Record<message id, Media[]>`: files its replies name or made; only the last few replies with `latest` | yes |
+| `media_file` | `path` | id to load it by, or null | files attached in a chat only |
+| `pin_conversation` | `id, pinned` | nothing | yes |
 | `read_text_file` | `path` | text | files changed in a chat only |
 | `set_preview` | `html` | URL to put in the frame | yes |
 | `styles` | `action: { do, … }`; the actions are listed in `src-tauri/src/styles.rs` | depends on the action | yes, but saving to a file happens on the PC |
@@ -56,6 +61,7 @@ A turn can therefore start without us: a message sent from the Claude app, or a 
 - No valid sign-in within five seconds closes with 4408, which means try again. Only 4401 means the token is dead.
 - The phone app's background service signs in with `{"token", "alerts": true}`. That socket gets the snapshot, chats, queues, the start and end of turns and permission events, and nothing else. It does not count as somewhere to return a draft. While it runs, the page inside the app closes its own socket whenever it is hidden.
 - `#chat=<id>` in the address opens that chat; tapping an alert in the phone app leads there.
+- `GET /media/<id>` serves a picture, video or sound, whole or in ranges. Ids are random, and only signed-in phones are told them.
 - `GET /health` answers `{"app": "clankergui"}` without signing in.
 - Pairing codes are 128-bit, single use, last five minutes and die after ten wrong tries. Device tokens are 256-bit; only their SHA-256 is stored. Revoking a device drops its socket at once.
 - The `Host` header must be the served address, and `Origin` must match it, so other web pages cannot reach it.

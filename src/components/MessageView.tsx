@@ -2,10 +2,11 @@ import { Bot, ChevronRight, CircleAlert } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { duration, findHelpers, type Helper } from "../lib/crew";
 import { openHelper } from "../lib/store";
-import type { Message, Part, ToolPart } from "../lib/types";
+import type { Media, Message, Part, ToolPart } from "../lib/types";
 import { Activity } from "./Activity";
 import { Attachment } from "./Attachment";
 import { Markdown } from "./Markdown";
+import { Gallery } from "./Media";
 import { SetupLine } from "./SetupLine";
 import { Icon } from "./ui";
 
@@ -55,13 +56,14 @@ function CrewRow({ helpers }: { helpers: Helper[] }) {
 
 const isHelper = (part: Part) => part.type === "tool" && !!part.helper;
 
-function AssistantMessage({ message, live, cwd, chatId }: Props) {
+function AssistantMessage({ message, live, cwd, chatId, media }: Props) {
   const helpers = useMemo(() => findHelpers(message.parts, chatId), [message.parts, chatId]);
   const nested = message.parts.filter((p): p is ToolPart => p.type === "tool" && !!p.parentId);
   const parts = message.parts.filter((p) => !p.parentId);
   const blocks: ReactNode[] = [];
   for (let i = 0; i < parts.length; ) {
     const part = parts[i];
+    const first = i;
     if (part.type === "text") {
       const streaming = live && i === parts.length - 1;
       blocks.push(<Markdown key={i} text={part.text} className={streaming ? "streaming" : ""} />);
@@ -77,6 +79,9 @@ function AssistantMessage({ message, live, cwd, chatId }: Props) {
       while (i < parts.length && parts[i].type !== "text" && !isHelper(parts[i])) group.push(parts[i++]);
       blocks.push(<Activity key={start} parts={group} nested={nested} live={live && i === parts.length} cwd={cwd} />);
     }
+    // What these steps made, or this text names, shows right below them.
+    const under = media?.filter((file) => parts.slice(first, i).includes(message.parts[file.part]));
+    if (under?.length) blocks.push(<Gallery key={`media ${first}`} files={under} />);
   }
   return (
     <div data-part="reply" className="flex flex-col gap-3">
@@ -97,6 +102,7 @@ interface Props {
   live: boolean;
   cwd: string | null;
   chatId: string;
+  media?: Media[];
 }
 
 export const MessageView = memo((props: Props) =>

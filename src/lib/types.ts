@@ -69,12 +69,13 @@ export type ProviderEvent =
   | { type: "session"; sessionId: string }
   | { type: "status"; text: string | null }
   | { type: "modeChanged"; mode: string }
+  | { type: "heard"; id: string }
   | { type: "textDelta"; text: string; parentId: string | null }
   | { type: "thinkingDelta"; text: string; parentId: string | null }
   | { type: "helperStarted"; id: string; name: string; kind: string | null; at: number }
   | { type: "helperFinished"; id: string; outcome: HelperOutcome; report: string; at: number }
   | { type: "toolCall"; id: string; name: string; parentId: string | null; input: ToolInput | null }
-  | { type: "toolResult"; id: string; output: string; isError: boolean; change: FileChange | null }
+  | { type: "toolResult"; id: string; output: string; isError: boolean; change: FileChange | null; media?: string[] }
   | ({ type: "permissionRequest" } & PermissionRequest)
   | { type: "permissionClosed"; id: string }
   | { type: "raw"; stream: "stdout" | "stderr"; line: string }
@@ -102,6 +103,8 @@ export interface ToolPart {
   output?: string;
   isError?: boolean;
   change?: FileChange | null;
+  /** Pictures it handed back, saved as files. */
+  media?: string[];
   helper?: HelperInfo;
 }
 
@@ -123,6 +126,18 @@ export interface Message {
   setup?: string;
   summary?: TurnSummary;
   error?: string;
+  /** When a reply began, in milliseconds since 1970. */
+  startedAt?: number;
+}
+
+/** A picture, video or sound that a reply shows. */
+export interface Media {
+  path: string;
+  kind: "image" | "video" | "audio";
+  /** Where the page loads it from; see `mediaUrl`. */
+  id: string;
+  /** The part of the message it belongs under. */
+  part: number;
 }
 
 export interface ConversationMeta {
@@ -139,6 +154,7 @@ export interface ConversationMeta {
   cwd: string | null;
   sessionId: string | null;
   updatedAt: number;
+  pinned: boolean;
 }
 
 export interface Conversation extends ConversationMeta {
@@ -227,6 +243,8 @@ export interface Draft {
 
 export interface QueuedMessage extends Draft {
   id: string;
+  /** On its way into the reply being written. */
+  sending: boolean;
 }
 
 export interface RunState {

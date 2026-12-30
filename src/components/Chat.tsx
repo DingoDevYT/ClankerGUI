@@ -59,6 +59,7 @@ function Thread({ chat }: { chat: Conversation }) {
   const lastTop = useRef(0);
   const [away, setAway] = useState(false);
   const last = chat.messages.at(-1)!;
+  const media = useApp((s) => s.media[chat.id]);
   const toBottom = () => {
     const box = scroller.current!;
     box.scrollTop = box.scrollHeight;
@@ -90,7 +91,7 @@ function Thread({ chat }: { chat: Conversation }) {
         <div ref={scroller} data-part="messages" onScroll={onScroll} className="scroll-area h-full px-6 max-md:px-4">
           <div ref={content} data-part="column" className={`${COLUMN} flex flex-col gap-6 pt-5 pb-4`}>
             {chat.messages.map((message) => (
-              <MessageView key={message.id} message={message} live={!!run && message === last} cwd={chat.cwd} chatId={chat.id} />
+              <MessageView key={message.id} message={message} live={!!run && message === last} cwd={chat.cwd} chatId={chat.id} media={media?.[message.id]} />
             ))}
           </div>
         </div>

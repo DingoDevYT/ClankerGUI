@@ -98,14 +98,14 @@
 .studio {
   position: fixed;
   inset: 0 0 0 auto;
-  width: 26rem;
+  width: var(--own-studio, 26rem);
   background: var(--bg);
   color: var(--fg);
   border-left: 1px solid var(--line);
 }
 
 .stage[data-studio] {
-  margin-right: 26rem;
+  margin-right: var(--own-studio, 26rem);
 
   [data-window] {
     display: none;

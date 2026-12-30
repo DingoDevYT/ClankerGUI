@@ -9,6 +9,7 @@ import { useStyles } from "../styles/runtime";
 import { Counts, DiffLines } from "./Diff";
 import { HelpersPanel } from "./HelpersPanel";
 import { Markdown } from "./Markdown";
+import { Resizer } from "./Resizer";
 import { AddonFrame } from "./StyleSlot";
 import { CopyButton, Icon, IconButton, Menu, MenuItem } from "./ui";
 import { WindowControls } from "./WindowControls";
@@ -188,8 +189,9 @@ export function SidePanel({ tab }: { tab: PanelTab }) {
     <section
       data-part="panel"
       aria-label="Side panel"
-      className="flex w-[clamp(29.5rem,42vw,46rem)] max-w-full shrink-0 animate-[slide-in_200ms_cubic-bezier(0.16,1,0.3,1)] flex-col border-l border-line bg-sidebar max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-float"
+      className="relative flex w-[var(--own-panel,clamp(29.5rem,42vw,46rem))] max-w-full min-w-72 animate-[slide-in_200ms_cubic-bezier(0.16,1,0.3,1)] flex-col border-l border-line bg-sidebar max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:shadow-float"
     >
+      <Resizer panel="panel" edge="left" />
       <div data-tauri-drag-region data-part="panel-tabs" className="flex h-11 shrink-0 items-center pl-2">
         {[...TABS.filter(([id]) => id !== "raw" || !remote), ...addons.map((a) => [a.file as PanelTab, a.name] as const)].map(([id, name]) => (
           <button
