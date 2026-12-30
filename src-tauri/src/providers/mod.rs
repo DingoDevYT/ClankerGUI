@@ -188,6 +188,8 @@ pub struct TurnRequest {
     pub schedules: Vec<Schedule>,
     pub cwd: PathBuf,
     pub resume: Option<Resume>,
+    /// Which of the owner's accounts to work as; empty for the provider's own.
+    pub account: String,
     /// Earlier messages as plain text, for providers that keep no session of their own.
     pub history: Vec<HistoryMessage>,
 }
@@ -362,6 +364,7 @@ pub enum ProviderEvent {
 pub trait Provider: Send + Sync {
     fn info(&self) -> ProviderInfo;
     async fn status(&self, settings: &Settings) -> ProviderStatus;
+    /// What there is in a folder, for `settings.account`.
     async fn catalog(&self, settings: &Settings, cwd: &Path) -> Result<Catalog, String>;
     /// Runs one user turn, streaming events, and returns when the reply is complete,
     /// stopped through `control.cancel`, or failed.

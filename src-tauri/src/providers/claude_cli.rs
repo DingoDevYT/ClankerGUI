@@ -27,7 +27,7 @@ use super::{
     TurnRequest, TurnSummary,
 };
 use crate::{
-    images,
+    accounts, images,
     job::Limits,
     keeper::{self, Kept, Line, Source},
     pace, setup,
@@ -68,6 +68,9 @@ pub const NOT_FOUND: &str = "The claude command was not found. Install Claude Co
 struct Launch {
     exe: PathBuf,
     cwd: PathBuf,
+    /// Where the account's sign-in is, if it is not Claude Code's own.
+    #[serde(default)]
+    sign_in: Option<PathBuf>,
     model: String,
     effort: String,
     mode: String,
@@ -174,8 +177,8 @@ struct Sessions {
     kept: StdMutex<HashMap<String, Weak<Kept>>>,
     /// Chats put in the Claude app, or kept out of it, one by one.
     sharing: StdMutex<HashMap<String, bool>>,
-    /// The tool servers Claude loads in each folder.
-    servers: StdMutex<HashMap<PathBuf, Vec<String>>>,
+    /// The tool servers Claude loads in each folder, for each account.
+    servers: StdMutex<HashMap<(PathBuf, String), Vec<String>>>,
 }
 
 /// One turn's end. A session that is not reusable takes the helpers still at work with it.
@@ -233,7 +236,7 @@ pub fn command(exe: &Path) -> Command {
 async fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
     let usual = ["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"];
     let args = usual.iter().chain(extra).map(|arg| arg.to_string()).collect();
-    let (kept, output, _) = keeper::start(&launch.exe, &launch.cwd, args, launch.limits).await?;
+    let (kept, output, _) = keeper::start(&launch.exe, &launch.cwd, args, launch.sign_in.clone(), launch.limits).await?;
     Ok(Session {
         mode_before: launch.mode.clone(),
         launch,
@@ -946,7 +949,8 @@ impl Sessions {
         let mut session = handed_over.await.ok()?;
         let old = &session.launch;
         let effort_dropped = old.effort != launch.effort && launch.effort == "default";
-        let start_changed = old.exe != launch.exe || old.cwd != launch.cwd || old.rules != launch.rules;
+        let moved = old.exe != launch.exe || old.cwd != launch.cwd || old.sign_in != launch.sign_in;
+        let start_changed = moved || old.rules != launch.rules;
         if start_changed || effort_dropped || !session.is_alive() {
             return None;
         }
@@ -1306,6 +1310,7 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
     Ok(Launch {
         exe: find_claude(settings).ok_or(NOT_FOUND)?,
         cwd: request.cwd.clone(),
+        sign_in: accounts::folder(&request.account),
         model: request.model.clone(),
         effort: request.effort.clone(),
         mode: request.mode.clone(),
@@ -1359,10 +1364,11 @@ impl ClaudeCliProvider {
         if request.setup.as_ref().is_none_or(|setup| setup.tools.is_none()) {
             return Ok(vec![]);
         }
-        if let Some(known) = self.0.servers.lock().unwrap().get(&request.cwd) {
+        if let Some(known) = self.0.servers.lock().unwrap().get(&(request.cwd.clone(), request.account.clone())) {
             return Ok(known.clone());
         }
-        Ok(self.catalog(settings, &request.cwd).await?.tools.into_iter().map(|tool| tool.id).collect())
+        let settings = Settings { account: request.account.clone(), ..settings.clone() };
+        Ok(self.catalog(&settings, &request.cwd).await?.tools.into_iter().map(|tool| tool.id).collect())
     }
 }
 
@@ -1408,6 +1414,7 @@ impl Provider for ClaudeCliProvider {
         let launch = Launch {
             exe: find_claude(settings).ok_or(NOT_FOUND)?,
             cwd: cwd.to_path_buf(),
+            sign_in: accounts::folder(&settings.account),
             model: String::new(),
             effort: String::new(),
             mode: String::new(),
@@ -1445,7 +1452,7 @@ impl Provider for ClaudeCliProvider {
             })
             .collect();
         let names = tools.iter().map(|tool| tool.id.clone()).collect();
-        self.0.servers.lock().unwrap().insert(cwd.to_path_buf(), names);
+        self.0.servers.lock().unwrap().insert((cwd.to_path_buf(), settings.account.clone()), names);
         let choices = |list: &str, id: &str, name: &str| -> Vec<Choice> {
             let items = answer[list].as_array().into_iter().flatten();
             items

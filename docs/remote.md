@@ -10,7 +10,11 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | --- | --- | --- | --- |
 | `connect` | desktop: `events: Channel<ServerEvent>` | `Snapshot` | sent by the server after sign-in |
 | `provider_status` | `provider` | `ProviderStatus` | yes |
-| `provider_catalog` | `provider, cwd` | `Catalog` | yes |
+| `provider_catalog` | `provider, cwd, account?` | `Catalog`, for the account in use if none is named | yes |
+| `accounts` | | `AccountStatus[]`: who each account is, Claude Code's own first | no |
+| `account_add` | `name` | id; it still has to sign in | no |
+| `account_sign_in` | `id` | nothing; opens Claude Code's own sign-in and waits until its window closes | no |
+| `account_remove` | `id` | nothing; signs it out and forgets it | no |
 | `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it | yes |
 | `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running | yes |
 | `remove_queued` | `conversationId, itemId` | nothing | yes |
@@ -21,7 +25,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
 | `rename_conversation` | `id, title` | nothing | yes |
 | `delete_conversation` | `id` | nothing | yes |
-| `save_settings` | `settings` | nothing | theme, model, mode, pace, `loadouts` and `recentSkills` only |
+| `save_settings` | `settings` | nothing | theme, name, model, effort, mode, pace, `loadouts`, `recentSkills`, `usageLook`, `usageWindow` and `account` only |
 | `save_image` | raw bytes on desktop, `{ data }` in base64 on phones | path | yes |
 | `save_file` | raw bytes, with the name in base64 as the header `name` | path | no |
 | `copied_files` | | paths of files copied in Explorer | no |
@@ -34,7 +38,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `styles` | `action: { do, … }`; the actions are listed in `src-tauri/src/styles.rs` | depends on the action | yes, but saving to a file happens on the PC |
 | `set_remote_control` | `conversationId, enabled` | address or null; starts the chat's process if needed | no |
 | `follow_remote_setting` | | nothing; puts the five latest chats in the Claude app, or takes all out | no |
-| `usage` | | `UsageWindow[]` | yes |
+| `usage` | `account?` | `UsageWindow[]` | yes |
 | `overnight_start` | `plan: OvernightPlan` | nothing | yes |
 | `overnight_end` | `report: boolean` | nothing; also used in the morning once it is over | yes |
 | `morning_reports` | | `MorningReport[]`, newest first | yes |

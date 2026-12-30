@@ -21,6 +21,7 @@ use tokio::{
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use crate::{
+    accounts::{self, Account, AccountStatus, OWN},
     conversation::{apply_to, has_attachment, is_image, message_text, title},
     images, job,
     media::{self, Lookup, Media, Shelf},
@@ -29,6 +30,7 @@ use crate::{
     providers::{
         Background, Catalog, Decision, EventSink, HistoryMessage, Note, Outside, PermissionReply, Picked, ProviderEvent, ProviderInfo,
         ProviderRegistry, ProviderStatus, Resume, Turn, TurnControl, TurnRequest, TurnSummary,
+        claude_cli,
         claude_past::{self, Past},
     },
     setup::{CHANGED, Can, ChatSetup, Leave, usual},
@@ -68,6 +70,8 @@ pub struct ChatOptions {
     pub pace: String,
     pub setup: Option<ChatSetup>,
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -143,7 +147,8 @@ pub struct Snapshot {
     runs: HashMap<String, RunState>,
     queues: HashMap<String, Vec<QueuedMessage>>,
     overnight: Option<Value>,
-    usage: Vec<UsageWindow>,
+    /// By account.
+    usage: HashMap<String, Vec<UsageWindow>>,
     remote_links: HashMap<String, String>,
     background: HashMap<String, Background>,
     /// How much memory the PC has, in bytes.
@@ -163,7 +168,7 @@ pub enum ServerEvent {
     QueueReturned { id: String, client: String, draft: Draft },
     Settings { settings: Settings },
     Overnight { state: Option<Value> },
-    Usage { usage: Vec<UsageWindow> },
+    Usage { account: String, usage: Vec<UsageWindow> },
     Report { report: Value },
     RemoteLink { id: String, url: Option<String> },
     Background { id: String, background: Background },
@@ -260,6 +265,8 @@ impl Link {
 struct Run {
     /// Tells this turn from a later one in a chat with the same id.
     turn: String,
+    /// Whose plan it is written on.
+    account: String,
     chat: Conversation,
     state: RunState,
     cancel: CancellationToken,
@@ -297,8 +304,8 @@ struct State {
     /// Drafts to give back to clients that are away, such as a phone that went to sleep.
     unclaimed: Vec<(Client, ServerEvent)>,
     overnight: Option<Value>,
-    /// How much of the plan is used, as last heard.
-    usage: Vec<UsageWindow>,
+    /// How much of each account's plan is used, as last heard.
+    usage: HashMap<String, Vec<UsageWindow>>,
     /// Where the Claude app can control a chat, for chats that allow it.
     remote_links: HashMap<String, String>,
     /// Jobs and schedules, for chats that have any.
@@ -605,6 +612,7 @@ impl Hub {
                         pinned: past.pinned,
                         icon: None,
                         tint: None,
+                        account: None,
                     };
                     self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                     self.store.save_origin(&Origin {
@@ -703,9 +711,9 @@ impl Hub {
             if let Client::Phone(_) = client {
                 self.check_options(&options, Some(meta))?;
             }
-            let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
+            let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account } = options;
             let session_id = meta.session_id.take().filter(|_| meta.provider == provider);
-            *meta = ConversationMeta { provider, model, effort, mode, pace, setup, cwd, session_id, ..meta.clone() };
+            *meta = ConversationMeta { provider, model, effort, mode, pace, setup, cwd, account, session_id, ..meta.clone() };
             Ok(())
         })?;
         // A reply being written goes on with them at once.
@@ -781,12 +789,12 @@ impl Hub {
                 if is_phone {
                     self.check_options(&options, None)?;
                 }
-                let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
+                let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account } = options;
                 let title = title(&draft.text, &draft.attachments);
                 let (session_id, updated_at) = (None, now_ms());
                 let (pinned, icon, tint) = (false, None, None);
                 let meta = ConversationMeta {
-                    id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned, icon, tint,
+                    id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned, icon, tint, account,
                 };
                 Conversation { meta, messages: vec![] }
             }
@@ -906,6 +914,7 @@ impl Hub {
             chat.meta.id.clone(),
             Run {
                 turn: turn.id,
+                account: self.account_for(&chat.meta),
                 chat,
                 state: run,
                 cancel,
@@ -926,6 +935,7 @@ impl Hub {
         mut inbox: UnboundedReceiver<ProviderEvent>,
         work: impl Future<Output = Result<TurnSummary, String>>,
     ) {
+        let account = self.account_of(&id);
         let mut work = pin!(work);
         let mut tick = interval(FLUSH_EVERY);
         let result = loop {
@@ -937,7 +947,7 @@ impl Hub {
         let last = match result {
             Ok(summary) => {
                 let allowance = self.overnight.get().map(|overnight| &overnight.allowance);
-                let share = allowance.zip(summary.cost).and_then(|(allowance, cost)| allowance.share(cost));
+                let share = allowance.zip(summary.cost).and_then(|(allowance, cost)| allowance.share(&account, cost));
                 ProviderEvent::Done { summary: TurnSummary { share, ..summary } }
             }
             Err(message) => ProviderEvent::Failed { message },
@@ -1114,10 +1124,12 @@ impl Hub {
         let settings = match client {
             Client::Phone(_) => {
                 let current = self.store.settings()?;
-                let Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, usage_look, usage_window, .. } = wanted;
+                let Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, usage_look, usage_window, account, .. } =
+                    wanted;
                 if !["dark", "light", "system"].contains(&theme.as_str()) {
                     return Err("There is no such theme.".into());
                 }
+                self.check_account(&account)?;
                 self.check_choices(&current.provider, &model, &effort, &mode, &pace, Some(&current.mode))?;
                 for loadout in &loadouts {
                     let old = current.loadouts.iter().find(|old| old.id == loadout.id);
@@ -1128,7 +1140,7 @@ impl Hub {
                         self.check_folder(loadout.cwd.as_deref().unwrap_or_default())?;
                     }
                 }
-                Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, usage_look, usage_window, ..current }
+                Settings { theme, name, model, effort, mode, pace, loadouts, recent_skills, usage_look, usage_window, account, ..current }
             }
             _ => wanted,
         };
@@ -1163,6 +1175,7 @@ impl Hub {
             schedules: vec![],
             cwd: cwd.map_or_else(|| self.workspace.clone(), PathBuf::from),
             resume,
+            account: self.account_for(meta),
             history: vec![],
         }
     }
@@ -1199,8 +1212,84 @@ impl Hub {
         Ok(self.registry.get(provider)?.status(&settings).await)
     }
 
-    pub async fn provider_catalog(&self, provider: &str, cwd: &str) -> Result<Catalog, String> {
+    // Accounts
+
+    /// The one that is in use.
+    pub fn account(&self) -> String {
+        self.store.settings().map(|settings| known_account(&settings, &settings.account)).unwrap_or_default()
+    }
+
+    fn account_for(&self, meta: &ConversationMeta) -> String {
+        let settings = self.store.settings().unwrap_or_default();
+        known_account(&settings, meta.account.as_ref().unwrap_or(&settings.account))
+    }
+
+    /// The account a chat works as: right now, if it is writing a reply, or else from the next message on.
+    pub fn account_of(&self, id: &str) -> String {
+        let running = self.state.lock().unwrap().runs.get(id).map(|run| run.account.clone());
+        running.unwrap_or_else(|| self.store.get(id).map(|chat| self.account_for(&chat.meta)).unwrap_or_default())
+    }
+
+    fn claude(&self) -> Result<PathBuf, String> {
+        claude_cli::find_claude(&self.store.settings()?).ok_or_else(|| claude_cli::NOT_FOUND.into())
+    }
+
+    /// Who each account is, Claude Code's own first.
+    pub async fn accounts(&self) -> Result<Vec<AccountStatus>, String> {
+        let exe = self.claude()?;
+        let mut all = vec![accounts::status(&exe, OWN).await?];
+        for Account { id, .. } in self.store.settings()?.accounts {
+            all.push(accounts::status(&exe, &id).await?);
+        }
+        Ok(all)
+    }
+
+    /// Makes room for another account, which still has to sign in.
+    pub fn add_account(&self, name: &str) -> Result<String, String> {
+        let id = random::<8>();
+        self.change_settings(|settings| settings.accounts.push(Account { id: id.clone(), name: name.trim().into() }))?;
+        Ok(id)
+    }
+
+    pub async fn sign_in(&self, id: &str) -> Result<(), String> {
         let settings = self.store.settings()?;
+        if known_account(&settings, id) != id {
+            return Err("There is no such account.".into());
+        }
+        accounts::sign_in(&self.claude()?, id).await
+    }
+
+    /// Chats that worked as this account follow the setting again.
+    pub async fn remove_account(&self, id: &str) -> Result<(), String> {
+        let settings = self.store.settings()?;
+        if id == OWN || known_account(&settings, id) != id {
+            return Err("There is no such account.".into());
+        }
+        self.change_settings(|settings| {
+            settings.accounts.retain(|account| account.id != id);
+            if settings.account == id {
+                settings.account = OWN.into();
+            }
+        })?;
+        for chat in self.store.list()?.into_iter().filter(|chat| chat.account.as_deref() == Some(id)) {
+            self.change(&chat.id, |meta| {
+                meta.account = None;
+                Ok(())
+            })?;
+        }
+        self.state.lock().unwrap().usage.remove(id);
+        accounts::remove(&self.claude()?, id).await
+    }
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut settings = self.store.settings()?;
+        change(&mut settings);
+        self.save_settings(settings, &Client::Host)
+    }
+
+    pub async fn provider_catalog(&self, provider: &str, cwd: &str, account: Option<String>) -> Result<Catalog, String> {
+        let mut settings = self.store.settings()?;
+        settings.account = known_account(&settings, account.as_ref().unwrap_or(&settings.account));
         let folder = if Path::new(cwd).is_dir() { Path::new(cwd) } else { &self.workspace };
         self.registry.get(provider)?.catalog(&settings, folder).await
     }
@@ -1271,7 +1360,8 @@ impl Hub {
     }
 
     fn check_options(&self, options: &ChatOptions, current: Option<&ConversationMeta>) -> Result<(), String> {
-        let ChatOptions { provider, model, effort, mode, pace, setup, cwd } = options;
+        let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account } = options;
+        self.check_account(account.as_deref().unwrap_or_default())?;
         self.check_choices(provider, model, effort, mode, pace, current.map(|m| m.mode.as_str()))?;
         let before = current.and_then(|meta| meta.setup.as_ref());
         match setup {
@@ -1281,6 +1371,11 @@ impl Hub {
             _ => {}
         }
         self.check_folder(cwd.as_deref().unwrap_or_default())
+    }
+
+    fn check_account(&self, id: &str) -> Result<(), String> {
+        let known = known_account(&self.store.settings()?, id) == id;
+        known.then_some(()).ok_or("There is no such account.".into())
     }
 
     /// Phones may only open folders that a chat or the default already uses.
@@ -1322,6 +1417,11 @@ fn news(chat: &Conversation, message: &str) -> Option<String> {
     let now = brief(&last.map(message_text).unwrap_or_default()).unwrap_or_default();
     let changed = told.strip_prefix(CHANGED).unwrap_or(told).trim_start() != now;
     changed.then(|| [Some(CHANGED.into()), brief(message)].into_iter().flatten().collect::<Vec<_>>().join("\n\n"))
+}
+
+/// An account that was removed counts as Claude Code's own.
+fn known_account(settings: &Settings, id: &str) -> String {
+    settings.accounts.iter().find(|account| account.id == id).map(|account| account.id.clone()).unwrap_or_default()
 }
 
 fn user_message(Draft { text, attachments }: &Draft) -> Value {
@@ -1398,11 +1498,11 @@ impl Hub {
         state.emit(ServerEvent::Overnight { state: night });
     }
 
-    pub fn show_usage(&self, usage: Vec<UsageWindow>) {
+    pub fn show_usage(&self, account: &str, usage: Vec<UsageWindow>) {
         let state = &mut *self.state.lock().unwrap();
-        if state.usage != usage {
-            state.usage = usage.clone();
-            state.emit(ServerEvent::Usage { usage });
+        if state.usage.get(account) != Some(&usage) {
+            state.usage.insert(account.into(), usage.clone());
+            state.emit(ServerEvent::Usage { account: account.into(), usage });
         }
     }
 
@@ -1449,6 +1549,7 @@ pub mod tests {
             pace: "balanced".into(),
             setup: None,
             cwd: None,
+            account: None,
         }
     }
 
@@ -1724,6 +1825,35 @@ pub mod tests {
         assert_eq!(say("Go on", None).await, None);
         assert_eq!(say("Go on", Some(with("", ""))).await, changed(""));
         assert_eq!(say("Go on", None).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_chat_works_as_its_own_account_or_the_one_in_use() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "hi", Client::Desktop);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        let account = |hub: &Hub| hub.request(&hub.store.get("c").unwrap().meta).account;
+        assert_eq!((account(&hub), hub.account()), (OWN.into(), OWN.into()));
+        let work = hub.add_account(" Work ").unwrap();
+        assert_eq!(hub.store.settings().unwrap().accounts, [Account { id: work.clone(), name: "Work".into() }]);
+
+        // A phone can change over, but only to an account that is there.
+        let using = |account: &str| Settings { account: account.into(), provider: "fake".into(), ..hub.store.settings().unwrap() };
+        hub.save_settings(using(OWN), &Client::Desktop).unwrap();
+        hub.save_settings(using(&work), &phone("p")).unwrap();
+        assert_eq!((account(&hub), hub.account_of("c")), (work.clone(), work.clone()));
+        assert!(hub.save_settings(using("gone"), &phone("p")).is_err());
+        let with = |account: &str| ChatOptions { account: Some(account.into()), ..options() };
+        hub.set_options("c", with(OWN), &phone("p")).unwrap();
+        assert_eq!((account(&hub), hub.account()), (OWN.into(), work.clone()));
+        assert!(hub.set_options("c", with("gone"), &phone("p")).is_err());
+        hub.set_options("c", with(&work), &Client::Desktop).unwrap();
+
+        // Once it is removed, nothing uses it any more. There is no Claude here to sign it out with.
+        let _ = hub.remove_account(&work).await;
+        assert_eq!((account(&hub), hub.account(), hub.store.get("c").unwrap().meta.account), (OWN.into(), OWN.into(), None));
+        assert!(hub.remove_account(OWN).await.is_err());
     }
 
     #[tokio::test]

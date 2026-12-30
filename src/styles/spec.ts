@@ -153,6 +153,7 @@ export const PARTS = {
   chat: "One chat in the list; [data-on] is the open one, [data-running] one at work",
   "chat-title": "That chat's name",
   "sidebar-bottom": "The sidebar's last row",
+  account: "The account in use, or whether Claude is there, in that row",
   usage: "How much of the plan is used, in that row",
   home: "The first screen",
   workshop: "Clank's workshop on it",

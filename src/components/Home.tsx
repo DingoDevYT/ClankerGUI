@@ -5,7 +5,7 @@ import { type FormName, forms } from "../mascot/forms";
 import { tintColor } from "../mascot/engine";
 import { chatLook, currentParts, findHelpers, tintOf } from "../lib/crew";
 import { mainWindow } from "../lib/overnight";
-import { answerPermission, newChat, openChat, readUsage, useApp } from "../lib/store";
+import { answerPermission, currentUsage, newChat, openChat, readUsage, useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import { useStyles } from "../styles/runtime";
 import { Conveyor } from "./Conveyor";
@@ -157,7 +157,7 @@ export function Home() {
   const running = useApp(useShallow((s) => Object.keys(s.runs)));
   const asking = useApp(useShallow((s) => Object.keys(s.runs).filter((id) => s.runs[id].permissions.length)));
   const done = useApp(useShallow((s) => s.chats.filter((c) => !s.runs[c.id] && isToday(c.updatedAt)).map((c) => c.id)));
-  const usage = mainWindow(useApp((s) => s.usage));
+  const usage = mainWindow(useApp(currentUsage));
   const ready = useApp((s) => s.status?.ready);
   useEffect(() => {
     if (ready) readUsage();

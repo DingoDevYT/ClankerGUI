@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { fuller, windowName } from "../lib/overnight";
-import { changeSettings, readUsage, useApp } from "../lib/store";
+import { changeSettings, currentUsage, readUsage, useApp } from "../lib/store";
 import type { UsageLook, UsageWindow } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { Menu, MenuItem, MenuLabel, Segments } from "./ui";
@@ -39,9 +39,9 @@ function Ring({ percent }: { percent: number }) {
 
 /** How much of the plan is used, in the sidebar. Opens to show every limit, and to choose what it shows. */
 export function Usage() {
-  const usage = useApp((s) => s.usage);
+  const usage = useApp(currentUsage);
   const ready = useApp((s) => s.status?.ready);
-  const { usageLook, usageWindow } = useApp((s) => s.settings);
+  const { usageLook, usageWindow, account } = useApp((s) => s.settings);
   const styled = useLayout("usage");
   const look = usageLook ?? styled;
   useEffect(() => {
@@ -49,7 +49,7 @@ export function Usage() {
     readUsage();
     const timer = setInterval(() => document.hidden || readUsage(), READ_AGAIN);
     return () => clearInterval(timer);
-  }, [ready, look]);
+  }, [ready, look, account]);
   const shown = usage.find((w) => w.id === usageWindow) ?? fuller(usage);
   if (look === "off" || !shown) return null;
   const percent = percentOf(shown);

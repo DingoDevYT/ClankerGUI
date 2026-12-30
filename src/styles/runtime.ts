@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { fileName, messageText, projectFolder } from "../lib/conversation";
-import { activeDraft, activeRun, changeSettings, chatOptions, editDraft, newChat, openChat, setOptions, submitDraft, useApp } from "../lib/store";
+import { activeCatalog, activeDraft, activeRun, changeSettings, chatOptions, editDraft, newChat, openChat, setOptions, submitDraft, useApp } from "../lib/store";
 import { isLight } from "../lib/theme";
 import type { PaceId, Theme } from "../lib/types";
 import { styles } from "./api";
@@ -335,8 +335,7 @@ export async function answerAddon(look: Look, addon: Addon, { call, value }: Ask
       const { theme, model, pace } = (value ?? {}) as Record<string, unknown>;
       if (["dark", "light", "system"].includes(theme as string)) changeSettings({ theme: theme as Theme });
       if (["blitz", "balanced", "quiet"].includes(pace as string)) setOptions({ pace: pace as PaceId });
-      const { provider, cwd } = chatOptions(useApp.getState());
-      if (useApp.getState().catalogs[`${provider}|${cwd ?? ""}`]?.models.some((m) => m.id === model)) setOptions({ model: model as string });
+      if (activeCatalog(useApp.getState())?.models.some((m) => m.id === model)) setOptions({ model: model as string });
     }
   }
 }

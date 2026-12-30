@@ -6,6 +6,7 @@ import { chatLook, chatTint, countHelpers, currentParts, projectColor } from "..
 import { deleteChat, goHome, newChat, openChat, openHelper, openSessionSettings, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
+import { AccountMenu } from "./Accounts";
 import { ClankFace, Mascot } from "./Mascot";
 import { JobsMark } from "./Jobs";
 import { OvernightButton } from "./OvernightBar";
@@ -204,18 +205,6 @@ export function Projects() {
   );
 }
 
-/** Says whether Claude is there. The model belongs to a chat, so it is chosen in the chat. */
-function ProviderState() {
-  const { ready, message, version } = useApp((s) => s.status) ?? {};
-  const name = useApp((s) => s.providers.find((p) => p.id === s.settings.provider)?.name);
-  return (
-    <div title={message ?? version ?? undefined} className="flex h-9 min-w-0 flex-1 items-center gap-2 px-2.5 text-muted">
-      <span className={`size-1.5 shrink-0 rounded-full ${ready ? "bg-ok" : ready === false ? "bg-danger" : "bg-faint"}`} />
-      <span className="truncate">{name}</span>
-    </div>
-  );
-}
-
 export function Sidebar() {
   const remote = useApp((s) => s.remote);
   const empty = useApp((s) => !s.chats.length);
@@ -248,7 +237,7 @@ export function Sidebar() {
       <StyleSlot name="sidebar-bottom" />
       {!remote && <UpdateButton />}
       <div data-part="sidebar-bottom" className="flex items-center gap-1 p-2">
-        <ProviderState />
+        <AccountMenu />
         <Usage />
         <OvernightButton />
         <IconButton icon={Settings} label="Settings (Ctrl+,)" onClick={() => useApp.setState({ settingsOpen: true })} />

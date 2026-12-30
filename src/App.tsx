@@ -180,7 +180,7 @@ export default function App() {
   const modelInHeader = useLayout("modelPicker") === "header";
   useBrowserPage();
   const night = useNight((s) => s.open);
-  useBackButton(phone ? Number(!home) + Number(sidebar || !!panel || settingsOpen || !!sessionSettings || night) : 0);
+  useBackButton(phone ? Number(!home) + Number(sidebar || !!panel || !!settingsOpen || !!sessionSettings || night) : 0);
 
   useEffect(() => {
     if (!useApp.getState().ready) start();

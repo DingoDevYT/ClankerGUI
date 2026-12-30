@@ -1,5 +1,6 @@
 import { transport } from "./transport.ts";
 import type {
+  AccountStatus,
   Catalog,
   ChatOptions,
   Decision,
@@ -25,7 +26,14 @@ export const mediaUrl = (id: string) => (transport.remote ? "/media/" : "http://
 
 export const api = {
   providerStatus: (provider: string) => call<ProviderStatus>("provider_status", { provider }),
-  providerCatalog: (provider: string, cwd: string) => call<Catalog>("provider_catalog", { provider, cwd }),
+  providerCatalog: (provider: string, cwd: string, account: string) => call<Catalog>("provider_catalog", { provider, cwd, account }),
+
+  /** Who each account is, Claude Code's own first. */
+  accounts: () => call<AccountStatus[]>("accounts"),
+  accountAdd: (name: string) => call<string>("account_add", { name }),
+  /** Comes back once the sign-in window is closed. */
+  accountSignIn: (id: string) => call<void>("account_sign_in", { id }),
+  accountRemove: (id: string) => call<void>("account_remove", { id }),
 
   getConversation: (id: string) => call<FetchedConversation>("get_conversation", { id }),
   renameConversation: (id: string, title: string) => call<void>("rename_conversation", { id, title }),
@@ -65,7 +73,8 @@ export const api = {
   /** Puts the latest chats in the Claude app, or takes all of them out, as the setting says. */
   followRemoteSetting: () => call<void>("follow_remote_setting"),
 
-  usage: () => call<UsageWindow[]>("usage"),
+  /** For one account, or the one in use. */
+  usage: (account?: string) => call<UsageWindow[]>("usage", { account }),
   overnightStart: (plan: OvernightPlan) => call<void>("overnight_start", { plan }),
   overnightEnd: (report: boolean) => call<void>("overnight_end", { report }),
   morningReports: () => call<MorningReport[]>("morning_reports"),

@@ -1,6 +1,7 @@
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
+import { accountOf } from "./accounts.ts";
 import { api } from "./api.ts";
 import { applyEvents, projectFolder } from "./conversation.ts";
 import { applyTheme } from "./theme.ts";
@@ -66,8 +67,8 @@ interface AppState {
   media: Record<string, Record<string, Media[]>>;
   raw: Record<string, RawLine[]>;
   overnight: OvernightState | null;
-  /** How much of the plan is used, as last heard. */
-  usage: UsageWindow[];
+  /** How much of each account's plan is used, as last heard. */
+  usage: Record<string, UsageWindow[]>;
   /** Chats that are in the Claude app right now, with their claude.ai address. */
   remoteLinks: Record<string, string>;
   /** Jobs and schedules, for chats that have any. */
@@ -78,7 +79,8 @@ interface AppState {
   panel: PanelTab | null;
   artifactId: string | null;
   helperId: string | null;
-  settingsOpen: boolean;
+  /** True, or the part of Settings to open. */
+  settingsOpen: boolean | "Accounts";
   /** The chat whose settings are open. */
   sessionSettings: string | null;
   /** Where the open chat should scroll to: a message, and a file in it. */
@@ -116,6 +118,9 @@ export const useApp = create<AppState>()(() => ({
     },
     totalCpu: 80,
     loadouts: [],
+    accounts: [],
+    ownAccount: "",
+    account: "",
     usageLook: null,
     usageWindow: null,
     style: "clanker",
@@ -132,7 +137,7 @@ export const useApp = create<AppState>()(() => ({
   opening: null,
   screen: "home",
   totalMemory: 0,
-  fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null },
+  fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null, account: null },
   drafts: {},
   queues: {},
   runs: {},
@@ -140,7 +145,7 @@ export const useApp = create<AppState>()(() => ({
   media: {},
   raw: {},
   overnight: null,
-  usage: [],
+  usage: {},
   remoteLinks: {},
   background: {},
   reports: [],
@@ -164,7 +169,7 @@ const omit = <T>(record: Record<string, T>, key: string) => {
 };
 const has = (chats: ConversationMeta[], id: string) => chats.some((c) => c.id === id);
 const newestFirst = (chats: ConversationMeta[]) => [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
-const pickOptions = ({ provider, model, effort, mode, pace, setup, cwd }: ChatOptions): ChatOptions => ({ provider, model, effort, mode, pace, setup, cwd });
+const pickOptions = ({ provider, model, effort, mode, pace, setup, cwd, account }: ChatOptions): ChatOptions => ({ provider, model, effort, mode, pace, setup, cwd, account });
 
 export const activeChat = (s: AppState) => (s.activeId ? s.open[s.activeId] : undefined);
 export const chatOptions = (s: AppState): ChatOptions => activeChat(s) ?? s.fresh;
@@ -172,8 +177,13 @@ export const activeRun = (s: AppState) => (s.activeId ? s.runs[s.activeId] : und
 export const activeDraft = (s: AppState) => s.drafts[s.activeId ?? NEW] ?? EMPTY;
 const NO_QUEUE: QueuedMessage[] = [];
 export const activeQueue = (s: AppState) => (s.activeId && s.queues[s.activeId]) || NO_QUEUE;
-export const catalogKey = ({ provider, cwd }: ChatOptions) => `${provider}|${cwd ?? ""}`;
-export const activeCatalog = (s: AppState): Catalog | undefined => s.catalogs[catalogKey(chatOptions(s))];
+/** Accounts have models and connectors of their own, so what there is depends on that too. */
+export const catalogKey = (s: Pick<AppState, "settings">, chat: ChatOptions) => `${chat.provider}|${chat.cwd ?? ""}|${accountOf(s.settings, chat)}`;
+export const catalogFor = (s: AppState, chat: ChatOptions): Catalog | undefined => s.catalogs[catalogKey(s, chat)];
+export const activeCatalog = (s: AppState): Catalog | undefined => catalogFor(s, chatOptions(s));
+const NO_USAGE: UsageWindow[] = [];
+/** How much is used of the account in use. */
+export const currentUsage = (s: AppState) => s.usage[s.settings.account] ?? NO_USAGE;
 
 // Startup and settings
 
@@ -217,7 +227,7 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
     unread: { ...old.unread, ...Object.fromEntries(finished.map((run) => [run, true])) },
     problem: null,
     ready: true,
-    ...(!old.ready && { fresh: pickOptions({ ...settings, setup: null, cwd: settings.defaultCwd }) }),
+    ...(!old.ready && { fresh: pickOptions({ ...settings, setup: null, cwd: settings.defaultCwd, account: null }) }),
   });
   for (const chat of chats) if (runs[chat.id] || chat.id === activeId) fetchQuietly(chat.id);
   api.morningReports().then(
@@ -248,11 +258,11 @@ const loading = new Set<string>();
 
 /** For the open chat, or for a folder that has none yet. */
 export async function loadCatalog(options = chatOptions(get())) {
-  const key = catalogKey(options);
+  const key = catalogKey(get(), options);
   if (get().catalogs[key] || loading.has(key) || !get().status?.ready) return;
   loading.add(key);
   try {
-    const catalog = await api.providerCatalog(options.provider, options.cwd ?? "");
+    const catalog = await api.providerCatalog(options.provider, options.cwd ?? "", accountOf(get().settings, options));
     set((s) => ({ catalogs: { ...s.catalogs, [key]: catalog } }));
   } catch (error) {
     console.warn("Could not list models and commands", error);
@@ -265,11 +275,12 @@ export function changeSettings(patch: Partial<Settings>) {
   const settings = { ...get().settings, ...patch };
   set({ settings });
   if (patch.theme) applyTheme(patch.theme);
+  if (patch.account !== undefined) loadCatalog();
   return api.saveSettings(settings).catch(report);
 }
 
 /** Asks Claude how much of the plan is used. The answer also comes as an event, as it does while chats run. */
-export const readUsage = () => api.usage().then((usage) => set({ usage }), () => {});
+export const readUsage = (account = get().settings.account) => api.usage(account).then((usage) => set((s) => ({ usage: { ...s.usage, [account]: usage } })), () => {});
 
 export async function lookForUpdate() {
   const version = await api.updateCheck();
@@ -288,7 +299,7 @@ export function installUpdate() {
 // Chats
 
 export function newChat(cwd = get().settings.defaultCwd ?? projectFolder(chatOptions(get()).cwd)) {
-  set({ opening: null, activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd }), artifactId: null, helperId: null });
+  set({ opening: null, activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd, account: null }), artifactId: null, helperId: null });
   loadCatalog();
 }
 
@@ -440,7 +451,7 @@ export function setOptions(patch: Partial<ChatOptions>) {
   } else {
     set((s) => ({ fresh: { ...s.fresh, ...patch } }));
   }
-  const { cwd: _, setup: __, ...remembered } = patch;
+  const { cwd: _, setup: __, account: ___, ...remembered } = patch;
   // Bypass has to be picked again for every chat.
   if (remembered.mode === "bypassPermissions") delete remembered.mode;
   if (Object.keys(remembered).length) changeSettings(remembered);
@@ -489,7 +500,7 @@ export function submitDraft() {
   const options = pickOptions(chatOptions(state));
   if (!state.runs[id]) {
     const title = draft.text.split("\n")[0] || "New chat";
-    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, messages: [], seq: 0 };
+    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, account: null, messages: [], seq: 0 };
     // Named after the chat, so `advance` can swap this stand-in for the real message.
     const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
     set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
@@ -568,7 +579,7 @@ function receive(event: ServerEvent) {
     case "overnight":
       return set({ overnight: event.state });
     case "usage":
-      return set({ usage: event.usage });
+      return set((s) => ({ usage: { ...s.usage, [event.account]: event.usage } }));
     case "report":
       return set((s) => ({
         reports: [event.report, ...s.reports.filter((r) => r.id !== event.report.id)].sort((a, b) => b.startedAt - a.startedAt),

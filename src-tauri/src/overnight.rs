@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ffi::c_void,
     fs,
     path::{Path, PathBuf},
@@ -20,6 +20,7 @@ use tokio::{
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
 
 use crate::{
+    accounts,
     allowance::Allowance,
     hub::{Client, Draft, Hub, ServerEvent},
     providers::{Decision, ProviderEvent, claude_cli, claude_past},
@@ -880,7 +881,8 @@ struct Usage {
 pub struct Overnight {
     hub: Arc<Hub>,
     engine: Mutex<Engine>,
-    usage: Mutex<Usage>,
+    /// By account.
+    usage: Mutex<HashMap<String, Usage>>,
     /// Held while Claude is being asked, so that everyone who wants to know shares one question.
     asking: tokio::sync::Mutex<()>,
     reports: Reports,
@@ -905,11 +907,19 @@ impl Overnight {
         let mut awake = None;
         loop {
             select! {
-                Some(event) = events.recv() => for event in events_in(event) {
-                    if let Event::RateLimit(info) = &event {
-                        self.heard(reported_windows(info));
+                Some(event) = events.recv() => {
+                    let chat = if let ServerEvent::TurnEvents { id, .. } = &event { Some(id.clone()) } else { None };
+                    for event in events_in(event) {
+                        if let Event::RateLimit(info) = &event {
+                            let account = chat.as_deref().map(|chat| self.hub.account_of(chat)).unwrap_or_default();
+                            self.heard(&account, reported_windows(info));
+                            // shortcut: a night keeps to the limit of one account, count each if chats of several work at night
+                            if account != self.hub.account() {
+                                continue;
+                            }
+                        }
+                        self.engine.lock().unwrap().handle(event, now_ms());
                     }
-                    self.engine.lock().unwrap().handle(event, now_ms());
                 },
                 _ = clock.tick() => {
                     let (read, on) = {
@@ -922,8 +932,9 @@ impl Overnight {
                     if read {
                         let this = self.clone();
                         tokio::spawn(async move {
-                            let _ = this.ask().await;
-                            let reading = this.known(ASK_AGAIN);
+                            let account = this.hub.account();
+                            let _ = this.ask(&account).await;
+                            let reading = this.known(&account, ASK_AGAIN);
                             this.engine.lock().unwrap().usage_read(reading, now_ms());
                         });
                     }
@@ -932,49 +943,58 @@ impl Overnight {
         }
     }
 
-    fn command(&self) -> Result<Command, String> {
+    fn command(&self, account: &str) -> Result<Command, String> {
         let mut command = claude_cli::command(&claude_cli::find_claude(&self.hub.store.settings()?).ok_or(claude_cli::NOT_FOUND)?);
         command.current_dir(&self.folder);
+        accounts::use_sign_in(&mut command, accounts::folder(account).as_deref());
         Ok(command)
     }
 
-    fn heard(&self, windows: Vec<UsageWindow>) {
+    fn heard(&self, account: &str, windows: Vec<UsageWindow>) {
         if windows.is_empty() {
             return;
         }
         let now = {
-            let usage = &mut *self.usage.lock().unwrap();
+            let mut all = self.usage.lock().unwrap();
+            let usage = all.entry(account.into()).or_default();
             usage.heard_at = now_ms();
             windows.into_iter().for_each(|window| put(&mut usage.windows, window));
             usage.windows.sort_by(|a, b| a.id.cmp(&b.id));
             usage.windows.clone()
         };
-        self.allowance.learn(&now, claude_past::transcript_folders());
-        self.hub.show_usage(now);
+        self.allowance.learn(account, &now, claude_past::transcript_folders());
+        self.hub.show_usage(account, now);
     }
 
-    fn known(&self, max_age: i64) -> Option<Vec<UsageWindow>> {
-        let usage = self.usage.lock().unwrap();
+    fn known(&self, account: &str, max_age: i64) -> Option<Vec<UsageWindow>> {
+        let all = self.usage.lock().unwrap();
+        let usage = all.get(account)?;
         (!usage.windows.is_empty() && now_ms() - usage.heard_at <= max_age).then(|| usage.windows.clone())
     }
 
-    async fn ask(&self) -> Result<(), String> {
+    async fn ask(&self, account: &str) -> Result<(), String> {
         let _asking = self.asking.lock().await;
-        if now_ms() - self.usage.lock().unwrap().asked_at < ASK_AGAIN {
-            return Ok(());
+        {
+            let mut all = self.usage.lock().unwrap();
+            let usage = all.entry(account.into()).or_default();
+            if now_ms() - usage.asked_at < ASK_AGAIN {
+                return Ok(());
+            }
+            usage.asked_at = now_ms();
         }
-        self.usage.lock().unwrap().asked_at = now_ms();
-        self.heard(read_usage(self.command()?).await?);
+        self.heard(account, read_usage(self.command(account)?).await?);
         Ok(())
     }
 
-    pub async fn usage(&self) -> Result<Vec<UsageWindow>, String> {
-        let asked = self.ask().await;
-        self.known(60 * MINUTE).ok_or(asked.err().unwrap_or(NO_USAGE.into()))
+    /// For one account, or for the one that is in use.
+    pub async fn usage(&self, account: Option<String>) -> Result<Vec<UsageWindow>, String> {
+        let account = account.unwrap_or_else(|| self.hub.account());
+        let asked = self.ask(&account).await;
+        self.known(&account, 60 * MINUTE).ok_or(asked.err().unwrap_or(NO_USAGE.into()))
     }
 
     pub async fn start(&self, plan: Plan) -> Result<(), String> {
-        let usage = self.usage().await.ok();
+        let usage = self.usage(None).await.ok();
         self.engine.lock().unwrap().start(plan, usage, now_ms())
     }
 
@@ -1013,7 +1033,7 @@ impl Overnight {
             self.hub.broadcast(ServerEvent::Report { report: json!(report) });
         };
         let summarize = |material| {
-            let command = self.command();
+            let command = self.command(&self.hub.account());
             async move { report::summarize(command?, material).await }
         };
         report::fill(report, material, summarize, show).await;

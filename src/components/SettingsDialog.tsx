@@ -5,6 +5,7 @@ import { pickFolder } from "../lib/platform";
 import { changeSettings, checkProvider, useApp } from "../lib/store";
 import { inPhoneApp } from "../lib/transport";
 import type { Theme } from "../lib/types";
+import { Accounts } from "./Accounts";
 import { PaceSettings } from "./PaceSettings";
 import { PhoneAccess } from "./PhoneAccess";
 import { RemoteControlSetting } from "./RemoteControlSetting";
@@ -56,7 +57,7 @@ function PathField({ id, label, value, placeholder, onChange, browse, children }
   );
 }
 
-const TABS = ["General", "Styles", "Phone", "Power", "Claude"] as const;
+const TABS = ["General", "Styles", "Accounts", "Phone", "Power", "Claude"] as const;
 /** What only makes sense at the PC stays at the PC. */
 const PHONE_TABS = ["General", "Styles"] as const;
 
@@ -147,7 +148,8 @@ export function SettingsDialog() {
   const dialog = useRef<HTMLDialogElement>(null);
   const remote = useApp((s) => s.remote);
   const memory = useApp((s) => s.totalMemory);
-  const [tab, setTab] = useState<(typeof TABS)[number]>("General");
+  const asked = useApp((s) => s.settingsOpen);
+  const [tab, setTab] = useState<(typeof TABS)[number]>(typeof asked === "string" ? asked : "General");
   useEffect(() => dialog.current?.showModal(), []);
   return inSafety(
     <dialog
@@ -167,6 +169,7 @@ export function SettingsDialog() {
       <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-6 pt-5 pb-7">
         {tab === "General" && <General />}
         {tab === "Styles" && <StylePicker />}
+        {!remote && tab === "Accounts" && <Accounts />}
         {!remote && tab === "Phone" && (
           <>
             <RemoteControlSetting />

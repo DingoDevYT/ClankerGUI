@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod allowance;
 mod clipboard;
 mod conversation;
@@ -27,6 +28,7 @@ use std::{
     time::Duration,
 };
 
+use accounts::AccountStatus;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hub::{ChatOptions, Client, FetchedConversation, Hub, SendRequest, ServerEvent, Snapshot, Which};
 use media::Media;
@@ -68,8 +70,34 @@ async fn provider_status(hub: State<'_, Arc<Hub>>, provider: String) -> Result<P
 }
 
 #[tauri::command]
-async fn provider_catalog(hub: State<'_, Arc<Hub>>, provider: String, cwd: String) -> Result<Catalog, String> {
-    hub.provider_catalog(&provider, &cwd).await
+async fn provider_catalog(
+    hub: State<'_, Arc<Hub>>,
+    provider: String,
+    cwd: String,
+    account: Option<String>,
+) -> Result<Catalog, String> {
+    hub.provider_catalog(&provider, &cwd, account).await
+}
+
+#[tauri::command]
+async fn accounts(hub: State<'_, Arc<Hub>>) -> Result<Vec<AccountStatus>, String> {
+    hub.accounts().await
+}
+
+#[tauri::command(async)]
+fn account_add(hub: State<Arc<Hub>>, name: String) -> Result<String, String> {
+    hub.add_account(&name)
+}
+
+/// Comes back once the sign-in window is closed.
+#[tauri::command]
+async fn account_sign_in(hub: State<'_, Arc<Hub>>, id: String) -> Result<(), String> {
+    hub.sign_in(&id).await
+}
+
+#[tauri::command]
+async fn account_remove(hub: State<'_, Arc<Hub>>, id: String) -> Result<(), String> {
+    hub.remove_account(&id).await
 }
 
 #[tauri::command(async)]
@@ -222,8 +250,8 @@ async fn follow_remote_setting(hub: State<'_, Arc<Hub>>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn usage(hub: State<'_, Arc<Hub>>) -> Result<Vec<UsageWindow>, String> {
-    hub.overnight()?.usage().await
+async fn usage(hub: State<'_, Arc<Hub>>, account: Option<String>) -> Result<Vec<UsageWindow>, String> {
+    hub.overnight()?.usage(account).await
 }
 
 #[tauri::command]
@@ -355,6 +383,7 @@ fn main() {
             fs::create_dir_all(&images)?;
             let store = Store::open(&data.join("clankergui.db"))?;
             let hub = Hub::new(store, ProviderRegistry::new(), workspace, images);
+            accounts::prepare(&data);
             keeper::prepare(&data, &app.path().app_local_data_dir()?, &app.config().identifier)?;
             let version = app.package_info().version.to_string();
             tauri::async_runtime::block_on(hub.pick_up(&version));
@@ -387,6 +416,10 @@ fn main() {
             connect,
             provider_status,
             provider_catalog,
+            accounts,
+            account_add,
+            account_sign_in,
+            account_remove,
             get_conversation,
             send_message,
             remove_queued,

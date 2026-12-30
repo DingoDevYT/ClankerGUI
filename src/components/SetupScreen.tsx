@@ -3,7 +3,7 @@ import { type KeyboardEvent, useEffect, useState } from "react";
 import { tintColor } from "../mascot/engine";
 import { fileName } from "../lib/conversation";
 import { BLANK, type Choices, JOBS, pickJob, remember, saveLoadout, takeOver, toOptions } from "../lib/setup";
-import { activeDraft, catalogKey, changeSettings, editDraft, loadCatalog, useApp } from "../lib/store";
+import { activeDraft, catalogFor, changeSettings, editDraft, loadCatalog, useApp } from "../lib/store";
 import type { Catalog, ChatOptions, ChatSetup, Draft } from "../lib/types";
 import { Attachment } from "./Attachment";
 import { LoadoutBar } from "./LoadoutBar";
@@ -109,14 +109,13 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads }: Props) {
   const ready = useApp((s) => s.status?.ready);
   const [choices, setChoices] = useState<Choices>({ cwd, pace: settings.pace, model: settings.model, effort: settings.effort, setup: BLANK });
   const { setup } = choices;
-  const folder = { ...settings, setup: null, cwd: choices.cwd };
-  const key = catalogKey(folder);
-  const catalog = useApp((s) => s.catalogs[key]);
+  const folder = { ...settings, setup: null, cwd: choices.cwd, account: null };
+  const catalog = useApp((s) => catalogFor(s, folder));
   const [basis, setBasis] = useState<Catalog | null>(null);
 
   useEffect(() => {
     loadCatalog(folder);
-  }, [key, ready]);
+  }, [choices.cwd, settings.account, ready]);
   // Skills and tools can arrive after a job was picked, and differ between folders.
   if (catalog && catalog !== basis) {
     setBasis(catalog);

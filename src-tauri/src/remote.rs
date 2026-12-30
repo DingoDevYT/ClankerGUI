@@ -573,7 +573,8 @@ impl Server {
             "provider_catalog" => {
                 let cwd = text("cwd")?;
                 hub.check_folder(&cwd)?;
-                Ok(json!(hub.provider_catalog(&text("provider")?, &cwd).await?))
+                let account = params.get("account").and_then(Value::as_str).map(String::from);
+                Ok(json!(hub.provider_catalog(&text("provider")?, &cwd, account).await?))
             }
             "get_conversation" => Ok(json!(hub.conversation(&text("id")?)?)),
             "send_message" => {
@@ -613,7 +614,10 @@ impl Server {
                 Ok(json!(read_text(path.as_ref())?))
             }
             "set_preview" => Ok(json!(format!("/preview/{}", hub.add_preview(text("html")?)))),
-            "usage" => Ok(json!(hub.overnight()?.usage().await?)),
+            "usage" => {
+                let account = params.get("account").and_then(Value::as_str).map(String::from);
+                Ok(json!(hub.overnight()?.usage(account).await?))
+            }
             "overnight_start" => Ok(json!(hub.overnight()?.start(arg(params, "plan")?).await?)),
             "overnight_end" => Ok(json!(hub.overnight()?.end(arg(params, "report")?))),
             "morning_reports" => Ok(json!(hub.overnight()?.reports())),
@@ -875,6 +879,7 @@ mod tests {
             pinned: false,
             icon: None,
             tint: None,
+            account: None,
         };
         let messages = vec![
             json!({ "role": "user", "parts": [{ "type": "text", "text": path("secret.txt") }], "attachments": [path("shown.png")] }),

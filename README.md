@@ -30,6 +30,7 @@ This is an early version. The phone app has not been tried on many phones yet.
 - Settings for each session: its name, icon and colour, everything you chose when you set it up, and a search through all its pictures, video and sound.
 - Pictures, video and sound that Claude makes show up right in the chat. Open one to look through all of them with the arrow keys, or to find the file in its folder. Paste or drop anything in: pictures, files, folders, long text.
 - What Claude leaves running in the background, and the times it plans for itself, in a list for each chat, with a button to stop each job.
+- More than one Claude account: change between them with one click, or keep a chat on one of them. Each signs in through Claude Code itself, and they share your chats, skills and settings.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
@@ -81,6 +82,8 @@ In a fork, make your own key with `npx tauri signer generate -w src-tauri/update
 | `src-tauri/src/providers/claude_past.rs` | Finds the chats you already have with Claude Code, and reads their transcripts |
 | `src-tauri/src/providers/claude_extensions.rs` | Gives chats the tool servers you added to the Claude app |
 | `src-tauri/src/remote.rs` | The server for phones: pairing, sign-in, what a phone may do |
+| `src-tauri/src/accounts.rs` | More than one account: which sign-in Claude Code uses for a chat |
+| `src-tauri/src/allowance.rs` | What a reply takes of the plan |
 | `src-tauri/src/keeper.rs` | The small process that keeps a chat's Claude running without the app, and how the app finds it again |
 | `src-tauri/src/pace.rs`, `job.rs` | Pace: what Claude is told, and the processor and memory limits Windows enforces |
 | `src-tauri/prompts/` | The words Claude gets on top of its own instructions, for every chat and for each pace |

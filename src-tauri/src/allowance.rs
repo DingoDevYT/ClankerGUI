@@ -17,7 +17,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
 
-use crate::{overnight::UsageWindow, providers::claude_past::milliseconds, util::now_ms};
+use crate::{accounts::OWN, overnight::UsageWindow, providers::claude_past::milliseconds, util::now_ms};
 
 const HOUR: i64 = 60 * 60 * 1000;
 /// The size of a plan hardly changes, and measuring it reads a lot of files.
@@ -34,6 +34,24 @@ pub struct Share {
     pub window: String,
 }
 
+/// What is known about each account's plan, by account.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Known {
+    sizes: HashMap<String, Size>,
+    /// Replies written as accounts other than Claude Code's own. Transcripts do not say whose they are.
+    elsewhere: Vec<Reply>,
+    /// For those accounts: how much was used when this app first looked at the limit as it is now.
+    first: HashMap<String, UsageWindow>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Reply {
+    account: String,
+    at: i64,
+    cost: f64,
+}
+
 /// How much one dollar at list prices takes of a limit, in percent.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Size {
@@ -44,26 +62,60 @@ struct Size {
 
 pub struct Allowance {
     file: PathBuf,
-    size: Mutex<Option<Size>>,
+    known: Mutex<Known>,
     measuring: AtomicBool,
 }
 
 impl Allowance {
     pub fn open(file: PathBuf) -> Arc<Self> {
-        let size = fs::read(&file).ok().and_then(|json| serde_json::from_slice(&json).ok());
-        Arc::new(Self { file, size: Mutex::new(size), measuring: AtomicBool::new(false) })
+        let known = fs::read(&file).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
+        Arc::new(Self { file, known: Mutex::new(known), measuring: AtomicBool::new(false) })
     }
 
-    pub fn share(&self, cost: f64) -> Option<Share> {
-        let size = self.size.lock().unwrap();
-        size.as_ref().map(|size| Share { percent: cost * size.per_dollar, window: size.window.clone() })
+    fn save(&self, known: &Known) {
+        let _ = serde_json::to_vec(known).map(|json| fs::write(&self.file, json));
+    }
+
+    /// Call once for every reply.
+    pub fn share(&self, account: &str, cost: f64) -> Option<Share> {
+        let known = &mut *self.known.lock().unwrap();
+        if account != OWN {
+            let now = now_ms();
+            known.elsewhere.retain(|reply| now - reply.at < 8 * 24 * HOUR);
+            known.elsewhere.push(Reply { account: account.into(), at: now, cost });
+            self.save(known);
+        }
+        known.sizes.get(account).map(|size| Share { percent: cost * size.per_dollar, window: size.window.clone() })
+    }
+
+    /// Learns the size of an account's plan from what was used since this app first saw its limit
+    /// as it is now, all of it through this app as far as anyone can tell.
+    fn learn_elsewhere(&self, account: &str, window: UsageWindow) {
+        let known = &mut *self.known.lock().unwrap();
+        let first = known.first.get(account).filter(|first| first.id == window.id && first.resets_at == window.resets_at);
+        let Some(first) = first.cloned() else {
+            known.first.insert(account.into(), window);
+            return self.save(known);
+        };
+        let since = window.resets_at.map_or(0, |at| at - length(&window.id));
+        let replies = known.elsewhere.iter().filter(|reply| reply.account == account && reply.at >= since);
+        let (spent, used) = (replies.map(|reply| reply.cost).sum::<f64>(), window.percent - first.percent);
+        if spent > 0.0 && used >= ENOUGH {
+            let size = Size { per_dollar: used / spent, window: window.id, measured_at: now_ms() };
+            known.sizes.insert(account.into(), size);
+            self.save(known);
+        }
     }
 
     /// Measures the plan again if it is time to, in the background. `transcripts` are the folders
     /// Claude Code keeps its chats in.
-    pub fn learn(self: &Arc<Self>, usage: &[UsageWindow], transcripts: Vec<PathBuf>) {
-        let fresh = self.size.lock().unwrap().as_ref().is_some_and(|size| now_ms() - size.measured_at < MEASURE_AGAIN);
+    pub fn learn(self: &Arc<Self>, account: &str, usage: &[UsageWindow], transcripts: Vec<PathBuf>) {
         let window = usage.iter().find(|w| w.id == "seven_day").or(usage.first());
+        if account != OWN {
+            return window.cloned().into_iter().for_each(|window| self.learn_elsewhere(account, window));
+        }
+        let size = self.known.lock().unwrap().sizes.get(OWN).cloned();
+        let fresh = size.is_some_and(|size| now_ms() - size.measured_at < MEASURE_AGAIN);
         let Some(window) = window.filter(|w| !fresh && w.percent >= ENOUGH).cloned() else { return };
         let Some(started_at) = window.resets_at.map(|at| at - length(&window.id)) else { return };
         if self.measuring.swap(true, Ordering::Relaxed) {
@@ -73,11 +125,14 @@ impl Allowance {
         thread::spawn(move || {
             // Reads whenever nobody else wants the disk.
             unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-            let spent = spent_since(&transcripts, started_at);
+            let all = spent_since(&transcripts, started_at);
+            let known = &mut *plan.known.lock().unwrap();
+            let others = known.elsewhere.iter().filter(|reply| reply.at >= started_at).map(|reply| reply.cost);
+            let spent = all - others.sum::<f64>();
             if spent > 0.0 {
                 let size = Size { per_dollar: window.percent / spent, window: window.id, measured_at: now_ms() };
-                let _ = serde_json::to_vec(&size).map(|json| fs::write(&plan.file, json));
-                *plan.size.lock().unwrap() = Some(size);
+                known.sizes.insert(OWN.into(), size);
+                plan.save(known);
             }
             plan.measuring.store(false, Ordering::Relaxed);
         });
@@ -294,17 +349,27 @@ mod tests {
         assert_eq!(spent_since(std::slice::from_ref(&folder), now_ms() + HOUR), 0.0);
 
         let plan = Allowance::open(folder.join("plan.json"));
-        assert_eq!(plan.share(1.0), None);
+        assert_eq!(plan.share(OWN, 1.0), None);
         let usage = |percent| vec![UsageWindow { id: "seven_day".into(), percent, resets_at: Some(since + 7 * 24 * HOUR) }];
-        plan.learn(&usage(1.0), vec![folder.clone()]);
+        plan.learn(OWN, &usage(1.0), vec![folder.clone()]);
         assert!(!plan.measuring.load(Ordering::Relaxed), "too little to go by");
-        plan.learn(&usage(30.0), vec![folder.clone()]);
+        plan.learn(OWN, &usage(30.0), vec![folder.clone()]);
         while plan.measuring.load(Ordering::Relaxed) {
             thread::sleep(std::time::Duration::from_millis(10));
         }
-        let share = plan.share(0.5).unwrap();
+        let share = plan.share(OWN, 0.5).unwrap();
         assert!((share.percent - 5.0).abs() < 1e-9 && share.window == "seven_day");
-        assert_eq!(Allowance::open(folder.join("plan.json")).share(0.5), Some(share), "it is remembered");
+        assert_eq!(Allowance::open(folder.join("plan.json")).share(OWN, 0.5), Some(share), "it is remembered");
+
+        // Another account is measured by what it did here.
+        let soon = |percent| vec![UsageWindow { id: "seven_day".into(), percent, resets_at: Some(now_ms() / HOUR * HOUR + 24 * HOUR) }];
+        plan.learn("work", &soon(10.0), vec![]);
+        assert_eq!(plan.share("work", 4.0), None);
+        plan.learn("work", &soon(11.0), vec![]);
+        assert_eq!(plan.share("work", 6.0), None, "too little to go by");
+        plan.learn("work", &soon(15.0), vec![]);
+        assert_eq!(plan.share("work", 2.0).unwrap().percent, 1.0);
+        assert_eq!(plan.share(OWN, 0.5).unwrap().percent, 5.0);
         fs::remove_dir_all(folder).unwrap();
     }
 

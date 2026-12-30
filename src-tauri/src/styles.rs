@@ -374,6 +374,7 @@ impl Styles {
                     pace: now.pace,
                     setup: Some(setup),
                     cwd: Some(folder.to_string_lossy().into_owned()),
+                    account: None,
                 };
                 hub.send(chat, Draft { text, attachments: vec![] }, Some(options), Client::Desktop)?;
                 Ok(Value::Null)

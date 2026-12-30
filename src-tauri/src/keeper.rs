@@ -30,6 +30,7 @@ use tokio::{
 };
 
 use crate::{
+    accounts,
     job::{self, Job, Limits},
     providers::claude_cli::{self, count_background},
     util::{now_ms, random},
@@ -90,6 +91,9 @@ struct Plan {
     exe: PathBuf,
     cwd: PathBuf,
     args: Vec<String>,
+    /// Where the account's sign-in is, if it is not Claude Code's own.
+    #[serde(default)]
+    sign_in: Option<PathBuf>,
     limits: Limits,
     /// The name under which all keepers of this app share their cap on the processor.
     group: String,
@@ -170,12 +174,19 @@ impl Kept {
 /// A connection, everything said since the lines were last cleared, and what the app noted.
 pub type Found = (Arc<Kept>, UnboundedReceiver<Line>, Value);
 
-pub async fn start(exe: &Path, cwd: &Path, args: Vec<String>, limits: Limits) -> Result<Found, String> {
+pub async fn start(
+    exe: &Path,
+    cwd: &Path,
+    args: Vec<String>,
+    sign_in: Option<PathBuf>,
+    limits: Limits,
+) -> Result<Found, String> {
     let home = HOME.get();
     let plan = Plan {
         exe: exe.into(),
         cwd: cwd.into(),
         args,
+        sign_in,
         limits,
         group: home.map(|home| home.group.clone()).unwrap_or_default(),
         pipe: format!(r"\\.\pipe\clankergui-{}", random::<16>()),
@@ -310,7 +321,9 @@ struct Claude {
 impl Claude {
     fn start(plan: &Plan) -> Result<Self, String> {
         let failed = |e: io::Error| format!("Could not start {}: {e}", plan.exe.display());
-        let mut child = claude_cli::command(&plan.exe).current_dir(&plan.cwd).args(&plan.args).spawn().map_err(failed)?;
+        let mut command = claude_cli::command(&plan.exe);
+        accounts::use_sign_in(&mut command, plan.sign_in.as_deref());
+        let mut child = command.current_dir(&plan.cwd).args(&plan.args).spawn().map_err(failed)?;
         let job = Job::containing(child.raw_handle().unwrap_or_default() as _, plan.limits).map_err(failed)?;
         let (lines, output) = unbounded_channel();
         forward(child.stdout.take().expect("stdout is piped"), Source::Out, lines.clone());
@@ -539,6 +552,7 @@ mod tests {
             exe: env::current_exe().unwrap(),
             cwd: env::temp_dir(),
             args: ["--ignored", "--exact", "keeper::tests::echo", "--nocapture"].map(String::from).into(),
+            sign_in: None,
             limits: Limits { cpu: 50, memory: 50, total_cpu: 100, idle: false },
             group: String::new(),
             pipe: format!(r"\\.\pipe\clankergui-test-{}", random::<16>()),

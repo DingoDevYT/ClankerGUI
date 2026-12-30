@@ -1,4 +1,5 @@
 import { ChevronDown, Folder, FolderOpen, Gauge, Hand, ListChecks, type LucideIcon, MessageSquare, Moon, Pencil, ShieldCheck, ShieldOff, Zap } from "lucide-react";
+import { accountName, accountOf } from "../lib/accounts";
 import { fileName, folderName, projectFolder, recentFolders } from "../lib/conversation";
 import { pickFolder, showFolder } from "../lib/platform";
 import { activeCatalog, activeChat, chatOptions, setOptions, useApp } from "../lib/store";
@@ -83,8 +84,12 @@ export function PacePicker() {
 }
 
 export function ModelPicker({ header = false }: { header?: boolean }) {
-  const { provider, model, effort } = useApp(chatOptions);
+  const options = useApp(chatOptions);
+  const { provider, model, effort } = options;
+  const settings = useApp((s) => s.settings);
   const providers = useApp((s) => s.providers);
+  // With one account there is nothing to tell apart, so it says what answers instead of who pays.
+  const through = settings.accounts.length ? accountName(settings, accountOf(settings, options)) : (providers.find((p) => p.id === provider)?.name ?? provider);
   const models = useApp(activeCatalog)?.models;
   const planned = providers.filter((p) => !p.available);
   return (
@@ -94,7 +99,7 @@ export function ModelPicker({ header = false }: { header?: boolean }) {
       triggerClass={header ? "flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-base font-semibold hover:bg-hover" : CHIP}
       trigger={
         <span className="truncate">
-          {!header && <span className="hidden @2xl:inline">{providers.find((p) => p.id === provider)?.name ?? provider} · </span>}
+          {!header && <span className="hidden @2xl:inline">{through} · </span>}
           {modelText(models, { model, effort })}
           {header && <ChevronDown size={15} className="ml-1 inline text-faint" aria-hidden />}
         </span>

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
+    accounts::{Account, OWN},
     pace::{DEFAULT_TOTAL_CPU, Paces},
     providers::Schedule,
     setup::{ChatSetup, Loadout, usual},
@@ -37,6 +38,11 @@ pub struct Settings {
     pub loadouts: Vec<Loadout>,
     /// Skills picked for chats, latest first.
     pub recent_skills: Vec<String>,
+    /// Accounts besides the one Claude Code is signed in to by itself, and what that one is called.
+    pub accounts: Vec<Account>,
+    pub own_account: String,
+    /// The account chats work as that have none of their own.
+    pub account: String,
     /// How the plan's usage shows in the sidebar, and which window of it; None goes by the style,
     /// and by whichever window is fuller.
     pub usage_look: Option<String>,
@@ -68,6 +74,9 @@ impl Default for Settings {
             total_cpu: DEFAULT_TOTAL_CPU,
             loadouts: vec![],
             recent_skills: vec![],
+            accounts: vec![],
+            own_account: String::new(),
+            account: OWN.into(),
             usage_look: None,
             usage_window: None,
             style: "clanker".into(),
@@ -101,6 +110,9 @@ pub struct ConversationMeta {
     pub icon: Option<String>,
     #[serde(default)]
     pub tint: Option<u8>,
+    /// The account it always works as; None follows the setting.
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -137,7 +149,7 @@ pub struct Device {
     pub last_seen_at: Option<i64>,
 }
 
-const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint";
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint, account";
 
 fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
     Ok(ConversationMeta {
@@ -156,6 +168,7 @@ fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
         pinned: row.get(11)?,
         icon: row.get(12)?,
         tint: row.get(13)?,
+        account: row.get(14)?,
     })
 }
 
@@ -188,7 +201,8 @@ impl Store {
                  effort TEXT NOT NULL DEFAULT 'default',
                  pinned INTEGER NOT NULL DEFAULT 0,
                  icon TEXT,
-                 tint INTEGER
+                 tint INTEGER,
+                 account TEXT
              );
              CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
@@ -226,6 +240,7 @@ impl Store {
             ("effort", "TEXT NOT NULL DEFAULT 'default'"),
             ("icon", "TEXT"),
             ("tint", "INTEGER"),
+            ("account", "TEXT"),
         ] {
             if db.prepare(&format!("SELECT {column} FROM conversations")).is_err() {
                 db.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {column} {kind}")).map_err(text)?;
@@ -257,7 +272,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
                 [id],
-                |row| Ok((read_meta(row)?, row.get(14)?)),
+                |row| Ok((read_meta(row)?, row.get(15)?)),
             )
             .optional()
             .map_err(text)?;
@@ -284,7 +299,7 @@ impl Store {
         self.run(
             &format!(
                 "INSERT OR REPLACE INTO conversations ({META}, messages)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
             ),
             params![
                 m.id,
@@ -301,6 +316,7 @@ impl Store {
                 m.pinned,
                 m.icon,
                 m.tint,
+                m.account,
                 serde_json::to_string(&conversation.messages).map_err(text)?
             ],
         )
@@ -310,7 +326,7 @@ impl Store {
     pub fn save_meta(&self, m: &ConversationMeta) -> Result<(), String> {
         self.run(
             "UPDATE conversations SET title = ?2, provider = ?3, model = ?4, mode = ?5, pace = ?6, cwd = ?7,
-                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12, icon = ?13, tint = ?14 WHERE id = ?1",
+                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12, icon = ?13, tint = ?14, account = ?15 WHERE id = ?1",
             params![
                 m.id,
                 m.title,
@@ -326,6 +342,7 @@ impl Store {
                 m.pinned,
                 m.icon,
                 m.tint,
+                m.account,
             ],
         )
     }
@@ -508,6 +525,7 @@ mod tests {
                 pinned: true,
                 icon: Some("rocket".into()),
                 tint: Some(3),
+                account: Some("work".into()),
             },
             messages: vec![json!({ "role": "user", "text": "héllo 🤖" })],
         };

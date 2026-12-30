@@ -162,6 +162,8 @@ export interface ConversationMeta {
   /** The form of Clank picked for it, and his colour; null leaves them to `restingForm` and `tintFor`. */
   icon: string | null;
   tint: number | null;
+  /** The account it always works as; null follows `settings.account`. */
+  account: string | null;
 }
 
 export interface Conversation extends ConversationMeta {
@@ -213,6 +215,22 @@ export interface Loadout {
 
 export type Theme = "dark" | "light" | "system";
 
+/** A Claude account besides the one Claude Code is signed in to by itself. */
+export interface Account {
+  id: string;
+  /** What you call it. */
+  name: string;
+}
+
+export interface AccountStatus {
+  id: string;
+  signedIn: boolean;
+  email: string | null;
+  organization: string | null;
+  /** Such as "max_20x" or "team". */
+  plan: string | null;
+}
+
 export interface Settings {
   theme: Theme;
   /** What the app calls you. */
@@ -234,6 +252,11 @@ export interface Settings {
   loadouts: Loadout[];
   /** Skills picked on the setup screen, latest first. */
   recentSkills?: string[];
+  accounts: Account[];
+  /** What you call Claude Code's own account. */
+  ownAccount: string;
+  /** The account chats work as that have none of their own; "" is Claude Code's own. */
+  account: string;
   /** How the plan's usage shows in the sidebar, and which window; null goes by the style, and by the fuller one. */
   usageLook: UsageLook | null;
   usageWindow: UsageWindow["id"] | null;
@@ -263,7 +286,7 @@ export interface RunState {
   permissions: PermissionRequest[];
 }
 
-export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort" | "mode" | "pace" | "setup" | "cwd">;
+export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort" | "mode" | "pace" | "setup" | "cwd" | "account">;
 
 /** Everything a client needs to draw its first screen. */
 export interface Snapshot {
@@ -277,8 +300,8 @@ export interface Snapshot {
   runs: Record<string, RunState>;
   queues: Record<string, QueuedMessage[]>;
   overnight: OvernightState | null;
-  /** How much of the plan is used, as last heard. */
-  usage: UsageWindow[];
+  /** How much of each account's plan is used, as last heard. */
+  usage: Record<string, UsageWindow[]>;
   /** Chats that can be controlled from the Claude app right now, with their claude.ai address. */
   remoteLinks: Record<string, string>;
   /** Jobs and schedules, for chats that have any. */
@@ -388,7 +411,7 @@ export type ServerEvent =
   | { type: "remoteLink"; id: string; url: string | null }
   | { type: "background"; id: string; background: Background }
   | { type: "overnight"; state: OvernightState | null }
-  | { type: "usage"; usage: UsageWindow[] }
+  | { type: "usage"; account: string; usage: UsageWindow[] }
   | { type: "report"; report: MorningReport };
 
 export interface SendRequest {
