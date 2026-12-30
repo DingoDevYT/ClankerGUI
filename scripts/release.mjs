@@ -4,7 +4,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 const REPO = "DingoDevYT/ClankerGUI";
 const KEY = "src-tauri/updater.key";
@@ -17,6 +17,9 @@ const stop = (why) => {
 const run = (command, env = {}) => execSync(command, { stdio: "inherit", env: { ...process.env, ...env } });
 const read = (file, ...args) => execFileSync(file, args, { encoding: "utf8" }).trim();
 
+// Some copies of Git cannot find their own shell, which signing in to GitHub needs.
+process.env.PATH = join(read("git", "--exec-path"), "../../../bin") + delimiter + process.env.PATH;
+
 const [version, notes = `ClankerGUI ${version}`] = process.argv.slice(2);
 if (!/^\d+\.\d+\.\d+$/.test(version ?? "")) stop('Say which version, such as: npm run release 0.2.0 "What is new"');
 for (const file of [KEY, APK]) if (!existsSync(file)) stop(`${file} is missing.`);
@@ -24,6 +27,8 @@ if (read("git", "branch", "--show-current") !== "main") stop("Switch to the main
 if (read("git", "status", "--porcelain")) stop("Commit your changes first, so the release matches the code.");
 if (read("git", "ls-remote", "--tags", "origin", `v${version}`)) stop(`Version ${version} is already out.`);
 
+// First, so that a sign-in problem shows before the long build.
+run("git push origin main");
 run("npm test");
 run(`npm version ${version} --no-git-tag-version --allow-same-version`);
 // Signed updates need the key, so an ordinary build leaves them out.
