@@ -38,7 +38,7 @@ export function LaneRows({ chat, row }: { chat: ConversationMeta; row: (lane: Co
   );
 }
 
-const useLanes = (id: string) => useApp(useShallow((s) => s.chats.filter((chat) => chat.parent === id)));
+const useLanes = (id: string) => useApp(useShallow((s) => s.chats.filter((chat) => chat.parent === id && !chat.archivedAt)));
 const isAtWork = (s: ReturnType<typeof useApp.getState>, id: string) => !!s.runs[id] || s.cloud[id]?.status === "working";
 
 /** The way from the lane that is open to its main chat, before its title. */

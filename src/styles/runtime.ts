@@ -250,7 +250,7 @@ async function chats() {
   const usage = await api.usage().catch(() => []);
   return {
     open: s.activeId,
-    chats: s.chats.slice(0, 200).map(({ id, title, cwd }) => ({ id, title, project: projectFolder(cwd) && fileName(cwd!), running: !!s.runs[id], needsYou: !!s.runs[id]?.permissions.length, unread: !!s.unread[id] })),
+    chats: s.chats.filter((chat) => !chat.archivedAt).slice(0, 200).map(({ id, title, cwd }) => ({ id, title, project: projectFolder(cwd) && fileName(cwd!), running: !!s.runs[id], needsYou: !!s.runs[id]?.permissions.length, unread: !!s.unread[id] })),
     usage: usage.map(({ id, percent }) => ({ window: id === "seven_day" ? "week" : "five hours", percent })),
   };
 }

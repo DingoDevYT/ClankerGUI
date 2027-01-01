@@ -116,11 +116,11 @@ fn address(id: &str) -> String {
     format!("https://claude.ai/code/{id}")
 }
 
-/// None for one that was put away, and for one that runs on a PC and is only controlled from elsewhere.
+/// None for one that runs on a PC and is only controlled from elsewhere.
 fn read_chat(row: &Value) -> Option<CloudChat> {
     let text = |key: &str| row[key].as_str().filter(|text| !text.is_empty()).map(String::from);
     let id = text("id").filter(|id| is_id(id))?;
-    if row["environment_kind"] == "bridge" || row["status"] == "archived" {
+    if row["environment_kind"] == "bridge" {
         return None;
     }
     let time = ["last_event_at", "updated_at", "created_at"].into_iter().find_map(text);
@@ -139,6 +139,7 @@ fn read_chat(row: &Value) -> Option<CloudChat> {
         },
         repository: row["repository"]["name"].as_str().map(String::from),
         branch: text("current_branch").or_else(|| text("branch")),
+        archived: row["status"] == "archived",
         parent: text("parent_session_id").filter(|_| row["detached_from_parent_at"].is_null()),
         id,
     })
@@ -199,7 +200,7 @@ impl ClaudeCloudProvider {
 
     async fn look(&self, settings: &Settings, account: &str, id: &str) -> Result<CloudChat, String> {
         let said = self.ask(settings, account, json!({ "subtype": "get_cloud_session", "session_id": id })).await?;
-        read_chat(&said["session"]).ok_or_else(|| "This session was archived, or is not in the cloud.".into())
+        read_chat(&said["session"]).ok_or_else(|| "This session is not in the cloud.".into())
     }
 
     /// What was added to a transcript since the last time.
@@ -427,7 +428,8 @@ impl Provider for ClaudeCloudProvider {
             }
             CloudChange::Pinned(true) => "pin",
             CloudChange::Pinned(false) => "unpin",
-            CloudChange::Archive => "archive",
+            CloudChange::Archived(true) => "archive",
+            CloudChange::Archived(false) => "unarchive",
         });
         self.ask(settings, account, request).await.map(|_| ())
     }
@@ -454,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn only_open_sessions_in_the_cloud_are_listed() {
+    fn only_sessions_in_the_cloud_are_listed() {
         let row = |id: &str, kind: &str, status: &str| {
             json!({ "id": id, "title": "Boats", "updated_at": "2026-12-30T00:00:00Z", "last_event_at": "1970-01-01T00:00:01.5Z",
                 "environment_kind": kind, "status": status, "repository": { "owner": "sam", "name": "boats" }, "branch": "main" })
@@ -462,13 +464,15 @@ mod tests {
         let chat = read_chat(&row("session_01Ab", "anthropic_cloud", "running")).unwrap();
         assert_eq!((chat.status, chat.updated_at, chat.link.as_str()), (CloudStatus::Working, 1_000, "https://claude.ai/code/session_01Ab"));
         assert_eq!((chat.repository.as_deref(), chat.branch.as_deref(), chat.model.as_str()), (Some("boats"), Some("main"), "default"));
+        let old = read_chat(&row("session_1", "anthropic_cloud", "archived")).unwrap();
+        assert_eq!((chat.archived, old.archived, old.status), (false, true, CloudStatus::Idle));
         let mut lane = row("session_2", "anthropic_cloud", "idle");
         lane["parent_session_id"] = json!("session_1");
         assert_eq!((chat.parent, read_chat(&lane).unwrap().parent), (None, Some("session_1".into())));
         lane["detached_from_parent_at"] = json!("2026-12-30T00:00:00Z");
         assert_eq!(read_chat(&lane).unwrap().parent, None, "it was let go of");
         assert_eq!(read_chat(&row("session_1", "byoc", "new word")).unwrap().status, CloudStatus::Idle);
-        for (id, kind, status) in [("session_1", "bridge", "idle"), ("session_1", "anthropic_cloud", "archived"), ("--resume", "byoc", "idle"), ("session_a b", "byoc", "idle")] {
+        for (id, kind, status) in [("session_1", "bridge", "idle"), ("--resume", "byoc", "idle"), ("session_a b", "byoc", "idle")] {
             assert_eq!(read_chat(&row(id, kind, status)), None, "{id} {kind} {status}");
         }
     }

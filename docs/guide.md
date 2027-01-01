@@ -6,7 +6,8 @@ What there is and where to find it. To get started, see the [README](../README.m
 
 - **New chat** (Ctrl+N) opens a setup screen: the kind of job, the goal, skills and tools, what Claude may do, and how hard it may push the PC. Everything there is optional. **Skip** goes straight to an empty chat. Save choices you use often as a loadout.
 - Chats from the Claude app and the terminal are there already. When you carry one on, it becomes a copy, and the original stays as it was.
-- The list is grouped by project folder. Right-click a project's name to give it a style of its own. A chat's **⋯** menu pins, renames, deletes, and opens its settings.
+- The list is grouped by project folder. Right-click a project's name to give it a style of its own. A chat's **⋯** menu pins, renames, archives, deletes, and opens its settings.
+- **Archive** puts a chat away without losing anything. If it is at work, or has something running or scheduled, it asks first, because that stops. Its lanes go along. Archived chats are at the end of the list under **Archived**, with a search, and can be read there. **Unarchive** brings one back with its lanes, and you go on where you were. Chats you had archived in the Claude app are there too.
 - **Session settings**: the chat's name, colour and icon, everything chosen on the setup screen, and all the pictures, video and sound in it, with a search.
 
 ## Messages
@@ -39,7 +40,7 @@ A lane is a chat of its own that works beside a main chat, at the same time. Use
 
 ## Cloud sessions
 
-Sessions that run in Claude's cloud, such as those from claude.ai/code, are in the sidebar under **Cloud**. Open one to read it, write to it and follow it as it works. Renaming, pinning and archiving happen in the cloud too.
+Sessions that run in Claude's cloud, such as those from claude.ai/code, are in the sidebar under **Cloud**. Open one to read it, write to it and follow it as it works. Renaming, pinning and archiving happen in the cloud too, and the sessions you archived there are under **Archived**. Deleting one for good is only possible on claude.ai.
 
 - With more than one account, each account's sessions are listed. You do not have to change accounts to use them, and they use the plan of the account they belong to.
 - When Claude asks for permission over there, it can only be answered on claude.ai. The chat then says **Needs you**, with a button that opens the page.

@@ -177,6 +177,11 @@ async fn rename_conversation(hub: State<'_, Arc<Hub>>, id: String, title: String
 }
 
 #[tauri::command]
+async fn archive_conversation(hub: State<'_, Arc<Hub>>, id: String, archived: bool) -> Result<(), String> {
+    hub.archive(&id, archived).await
+}
+
+#[tauri::command]
 async fn delete_conversation(hub: State<'_, Arc<Hub>>, id: String) -> Result<(), String> {
     hub.delete(&id).await
 }
@@ -465,6 +470,7 @@ fn main() {
             media,
             media_file,
             pin_conversation,
+            archive_conversation,
             set_chat_icon,
             read_text_file,
             set_preview,

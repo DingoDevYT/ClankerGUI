@@ -156,7 +156,7 @@ const isToday = (time: number) => new Date(time).toDateString() === new Date().t
 export function Home() {
   const running = useApp(useShallow((s) => Object.keys(s.runs)));
   const asking = useApp(useShallow((s) => Object.keys(s.runs).filter((id) => s.runs[id].permissions.length)));
-  const done = useApp(useShallow((s) => s.chats.filter((c) => !s.runs[c.id] && isToday(c.updatedAt)).map((c) => c.id)));
+  const done = useApp(useShallow((s) => s.chats.filter((c) => !s.runs[c.id] && !c.archivedAt && isToday(c.updatedAt)).map((c) => c.id)));
   const usage = mainWindow(useApp(currentUsage));
   const ready = useApp((s) => s.status?.ready);
   useEffect(() => {

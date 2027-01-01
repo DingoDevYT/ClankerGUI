@@ -208,6 +208,7 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `status` | What the chat is doing right now |
 | `lanes-button` | How many lanes the chat has, in that row |
 | `jobs` | The button at the end of that row, when something runs in the background or is scheduled |
+| `archived` | Stands in place of the message box when the chat is archived |
 | `composer` | The message box with everything around it |
 | `message-box` | The box itself |
 | `message-input` | The text field |

@@ -528,7 +528,7 @@ impl Hub {
             Some(last["role"] == "assistant" && last["summary"].is_null() && last["error"].is_null())
         };
         let running = |id: &str| self.state.lock().unwrap().runs.contains_key(id);
-        let recent = chats.into_iter().filter(|meta| meta.updated_at > now_ms() - RECENT && !running(&meta.id));
+        let recent = chats.into_iter().filter(|meta| meta.updated_at > now_ms() - RECENT && meta.archived_at.is_none() && !running(&meta.id));
         let cut = recent.filter(|meta| fresh(meta) == Some(true) && unfinished(&meta.id) == Some(true));
         cut.map(|meta| meta.id).collect()
     }
@@ -658,7 +658,7 @@ impl Hub {
         for past in found {
             let transcript = past.transcript.to_string_lossy().into_owned();
             match origins.get(&past.key) {
-                None if past.archived || own.contains(&past.session_id) => {}
+                None if own.contains(&past.session_id) => {}
                 None => {
                     let id = random::<16>();
                     // Never asking has to be chosen here again.
@@ -680,6 +680,7 @@ impl Hub {
                         tint: None,
                         account: None,
                         parent: None,
+                        archived_at: past.archived.then_some(past.updated_at),
                     };
                     self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                     self.store.save_origin(&Origin {
@@ -691,21 +692,16 @@ impl Hub {
                         following: true,
                         read: None,
                         pinned: past.pinned,
+                        archived: past.archived,
                     })?;
                     state.emit(ServerEvent::Chat { meta });
                 }
                 Some(origin) if !origin.following && past.pinned == origin.pinned => {}
-                Some(origin) if origin.following && past.archived => {
-                    images::remove_pasted(&self.images, &self.store.get(&origin.chat)?.messages);
-                    self.store.delete(&origin.chat)?;
-                    self.store.forget_origin(&origin.chat)?;
-                    state.emit(ServerEvent::ChatDeleted { id: origin.chat.clone() });
-                }
                 Some(origin) => {
                     let Some(old) = chats.iter().find(|chat| chat.id == origin.chat) else { continue };
                     let mut meta = old.clone();
-                    let mut seen = Origin { pinned: past.pinned, ..origin.clone() };
-                    // A name or a pin given here stays, until it changes over there.
+                    let mut seen = Origin { pinned: past.pinned, archived: past.archived, ..origin.clone() };
+                    // A name or a pin given here stays, until it changes over there. So does putting it away.
                     if past.pinned != origin.pinned {
                         meta.pinned = past.pinned;
                     }
@@ -713,6 +709,9 @@ impl Hub {
                         (meta.updated_at, meta.session_id) = (past.updated_at, Some(past.session_id.clone()));
                         if past.title != origin.title {
                             meta.title = past.title.clone();
+                        }
+                        if past.archived != origin.archived {
+                            meta.archived_at = past.archived.then_some(past.updated_at);
                         }
                         seen = Origin { session_id: past.session_id, transcript, title: past.title, ..seen };
                     }
@@ -793,9 +792,38 @@ impl Hub {
         Ok(())
     }
 
-    /// One in the cloud is put away over there, where it can be brought back.
+    /// Puts a chat away, which ends what it has going on, or brings it back. Its lanes go and come along,
+    /// except in the cloud, where each one is on its own.
+    pub async fn archive(&self, id: &str, archived: bool) -> Result<(), String> {
+        let chats = self.store.list()?;
+        let chat = chats.iter().find(|chat| chat.id == id).ok_or("That chat no longer exists.")?;
+        if chat.archived_at.is_some() == archived {
+            return Ok(());
+        }
+        self.change_in_cloud(id, CloudChange::Archived(archived)).await?;
+        let along = |lane: &&ConversationMeta| lane.parent.as_deref() == Some(id) && lane.archived_at == chat.archived_at && self.cloud_of(lane).is_none();
+        let at = archived.then(now_ms);
+        for ConversationMeta { id, .. } in iter::once(chat).chain(chats.iter().filter(along)) {
+            self.change(id, |meta| {
+                meta.archived_at = at;
+                Ok(())
+            })?;
+            if archived {
+                self.stop(id);
+                self.release(id).await;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_archived(&self, id: &str) -> bool {
+        self.store.list().is_ok_and(|chats| chats.iter().any(|chat| chat.id == id && chat.archived_at.is_some()))
+    }
+
     pub async fn delete(&self, id: &str) -> Result<(), String> {
-        self.change_in_cloud(id, CloudChange::Archive).await?;
+        if self.store.find(id)?.is_some_and(|chat| self.cloud_of(&chat.meta).is_some()) {
+            return Err("Cloud sessions can be archived here, but only deleted on claude.ai.".into());
+        }
         self.forget(&mut self.state.lock().unwrap(), id)?;
         self.release(id).await;
         Ok(())
@@ -907,13 +935,15 @@ impl Hub {
                             tint: None,
                             account: Some(account.into()),
                             parent,
+                            archived_at: chat.archived.then_some(chat.updated_at),
                         };
                         self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                         state.emit(ServerEvent::Chat { meta });
                     }
                     Some(old) if !running => {
                         let updated_at = old.updated_at.max(chat.updated_at);
-                        let meta = ConversationMeta { title, model, effort, pinned, parent, updated_at, ..old.clone() };
+                        let archived_at = chat.archived.then(|| old.archived_at.unwrap_or(chat.updated_at));
+                        let meta = ConversationMeta { title, model, effort, pinned, parent, updated_at, archived_at, ..old.clone() };
                         if meta != *old {
                             self.store.save_meta(&meta)?;
                             state.emit(ServerEvent::Chat { meta });
@@ -1023,6 +1053,7 @@ impl Hub {
             return Ok(());
         }
         let chat = match (self.store.find(&id)?, options) {
+            (Some(chat), _) if chat.meta.archived_at.is_some() => return Err("This chat is archived. Unarchive it first.".into()),
             (Some(chat), _) => chat,
             (None, None) => return Err("That chat no longer exists.".into()),
             (None, Some(options)) => {
@@ -1037,6 +1068,7 @@ impl Hub {
                 let (pinned, icon, tint, parent) = (false, None, None, main.map(|main| main.id));
                 let meta = ConversationMeta {
                     id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned, icon, tint, account, parent,
+                    archived_at: None,
                 };
                 Conversation { meta, messages: vec![] }
             }
@@ -1196,8 +1228,8 @@ impl Hub {
             }
             Err(message) => ProviderEvent::Failed { message },
         };
-        if !self.advance(&id, &turn, &mut inbox, Some(last)) {
-            // The chat was deleted while its provider was still winding down.
+        if !self.advance(&id, &turn, &mut inbox, Some(last)) || self.is_archived(&id) {
+            // The chat was deleted or put away while its provider was still winding down.
             self.release(&id).await;
         }
     }
@@ -1459,7 +1491,7 @@ impl Hub {
             let elsewhere: HashSet<String> =
                 self.store.origins()?.into_iter().filter(|o| o.following).map(|o| o.chat).collect();
             let recent = |chat: &ConversationMeta| chat.updated_at > now_ms() - RECENT && !elsewhere.contains(&chat.id);
-            let newest = chats.into_iter().filter(|chat| recent(chat) && self.cloud_of(chat).is_none());
+            let newest = chats.into_iter().filter(|chat| recent(chat) && chat.archived_at.is_none() && self.cloud_of(chat).is_none());
             newest.take(MAX_SHARED).map(|chat| chat.id).collect()
         } else {
             self.state.lock().unwrap().remote_links.keys().cloned().collect()
@@ -2015,6 +2047,34 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn an_archived_chat_rests_with_its_lanes_until_it_is_brought_back() {
+        let hub = hub();
+        let mut events = hub.listen();
+        let ended = |id: &'static str| move |e: &ServerEvent| matches!(e, ServerEvent::TurnEnded { meta, .. } if meta.id == id);
+        let lane = || ChatOptions { parent: Some("c".into()), ..options() };
+        say(&hub, "Hi", Client::Desktop);
+        until(&mut events, ended("c")).await;
+        hub.send("old".into(), draft("Hi", &[]), Some(lane()), Client::Desktop).unwrap();
+        until(&mut events, ended("old")).await;
+        hub.archive("old", true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        hub.send("busy".into(), draft("wait", &[]), Some(lane()), Client::Desktop).unwrap();
+
+        hub.archive("c", true).await.unwrap();
+        let seen = until(&mut events, ended("busy")).await;
+        assert!(matches!(seen.last(), Some(ServerEvent::TurnEnded { reply, .. }) if reply["summary"]["stopped"] == true), "its work ends");
+        let archived = || ["c", "old", "busy"].map(|id| hub.is_archived(id));
+        assert_eq!(archived(), [true; 3]);
+        assert!(hub.send("c".into(), draft("Hi", &[]), None, Client::Desktop).is_err());
+
+        // The one that was put away before stays where it is.
+        hub.archive("c", false).await.unwrap();
+        assert_eq!(archived(), [false, true, false]);
+        say(&hub, "Hi", Client::Desktop);
+        until(&mut events, ended("c")).await;
+    }
+
+    #[tokio::test]
     async fn turns_from_outside_run_like_any_other() {
         let hub = hub();
         assert!(hub.outside_turn("c", None).is_none());
@@ -2258,10 +2318,8 @@ pub mod tests {
         use crate::providers::claude_past::tests::short_chat;
         let hub = hub();
         let boats = past("a", short_chat("Sail"));
-        let archived = Past { archived: true, ..past("b", short_chat("Old")) };
-        hub.follow_past(vec![boats.clone(), archived]).unwrap();
+        hub.follow_past(vec![boats.clone()]).unwrap();
         let chats = hub.store.list().unwrap();
-        assert_eq!(chats.len(), 1);
         let ConversationMeta { id, effort, mode, .. } = chats[0].clone();
         assert_eq!((effort.as_str(), mode.as_str()), ("xhigh", "manual"), "never asking is not taken over");
 
@@ -2304,13 +2362,21 @@ pub mod tests {
         hub.follow_past(vec![Past { pinned: true, ..boats.clone() }]).unwrap();
         assert!(pinned(&hub) && title(&hub) == "Ships");
 
-        // Deleted here, it does not come back. Archived over there, it goes.
+        // Deleted here, it does not come back.
         hub.delete(&id).await.unwrap();
         let other = past("c", short_chat("Row"));
         hub.follow_past(vec![boats, other.clone()]).unwrap();
         assert_eq!(meta(&hub).session_id.as_deref(), Some("session of c"));
-        hub.follow_past(vec![Past { archived: true, ..other }]).unwrap();
-        assert!(hub.store.list().unwrap().is_empty());
+
+        // Archived over there it is put away here, and what is done about that here stays.
+        let archived = |now: bool| {
+            hub.follow_past(vec![Past { archived: now, ..other.clone() }]).unwrap();
+            meta(&hub).archived_at
+        };
+        assert_eq!(archived(true), Some(5));
+        hub.archive(&meta(&hub).id, false).await.unwrap();
+        assert_eq!(archived(true), None);
+        assert_eq!((archived(false), archived(true)), (None, Some(5)));
     }
 
     #[tokio::test]
@@ -2368,15 +2434,20 @@ pub mod tests {
         // Names and pins are changed over there first, and one that is put away or gone leaves the list.
         hub.rename("one", "Mine".into()).await.unwrap();
         hub.pin("one", true).await.unwrap();
-        hub.delete("one").await.unwrap();
-        let heard = ["fetched face", "fetched lost", "one: called Mine", "one: pinned true", "one: archived"];
+        for archived in [true, false] {
+            hub.archive("one", archived).await.unwrap();
+            hub.look_in_cloud(Duration::ZERO).await;
+            assert_eq!(hub.is_archived("one"), archived);
+        }
+        let heard = ["fetched face", "fetched lost", "one: called Mine", "one: pinned true", "one: archived true", "one: archived false"];
         assert_eq!(*cloud.heard.lock().unwrap(), heard);
-        assert!(!face.exists(), "it goes along with its chat");
+        assert!(hub.delete("one").await.is_err());
         cloud.change(|chats| {
             chats.remove("one");
         });
         hub.look_in_cloud(Duration::ZERO).await;
         assert_eq!(list(&hub).len(), 1);
+        assert!(!face.exists(), "it goes along with its chat");
         cloud.change(|chats| chats.clear());
         hub.look_in_cloud(Duration::from_secs(60)).await;
         assert_eq!(list(&hub).len(), 1, "not again so soon");

@@ -725,6 +725,7 @@ impl Server {
                 Ok(json!(hub.set_options(&text("conversationId")?, arg(params, "options")?, client)?))
             }
             "rename_conversation" => Ok(json!(hub.rename(&text("id")?, text("title")?).await?)),
+            "archive_conversation" => Ok(json!(hub.archive(&text("id")?, arg(params, "archived")?).await?)),
             "delete_conversation" => Ok(json!(hub.delete(&text("id")?).await?)),
             "save_settings" => Ok(json!(hub.save_settings(arg(params, "settings")?, client)?)),
             "save_image" => {
@@ -1024,6 +1025,7 @@ mod tests {
             tint: None,
             account: None,
             parent: None,
+            archived_at: None,
         };
         let messages = vec![
             json!({ "role": "user", "parts": [{ "type": "text", "text": path("secret.txt") }], "attachments": [path("shown.png")] }),

@@ -80,7 +80,7 @@ Claude Code's own transcripts stay where it keeps them.
 | File | What it holds |
 | --- | --- |
 | `src/App.tsx` | The frame: sidebar, chat, side panel, dialogs, shortcuts, the phone's back button |
-| `src/components/Sidebar.tsx`, `src/components/Cloud.tsx` | The list of chats, and the cloud sessions in it |
+| `src/components/Sidebar.tsx`, `src/components/Cloud.tsx`, `src/components/Archive.tsx` | The list of chats, the cloud sessions in it, and the archived ones at its end |
 | `src/components/Accounts.tsx`, `src/components/Avatar.tsx`, `src/components/Usage.tsx` | The account in use with its picture, and how much of the plan is used |
 | `src/components/Chat.tsx`, `src/components/MessageView.tsx`, `src/components/Activity.tsx` | A chat, its messages, and what Claude did between them |
 | `src/components/Composer.tsx`, `src/components/Pickers.tsx` | The message box, the queue, and the choices for a chat |

@@ -119,6 +119,9 @@ pub struct ConversationMeta {
     /// The chat it works beside, if it is a lane.
     #[serde(default)]
     pub parent: Option<String>,
+    /// When it was put away, in milliseconds since 1970. Lanes that went along with their main chat have the same time.
+    #[serde(default)]
+    pub archived_at: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -142,8 +145,9 @@ pub struct Origin {
     pub following: bool,
     /// The state of the transcript when its messages were read.
     pub read: Option<String>,
-    /// Whether it is pinned over there.
+    /// Whether it is pinned over there, and whether it was put away.
     pub pinned: bool,
+    pub archived: bool,
 }
 
 /// Where phones may reach this PC.
@@ -165,7 +169,7 @@ pub struct Device {
     pub last_seen_at: Option<i64>,
 }
 
-const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint, account, parent";
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint, account, parent, archived_at";
 
 fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
     Ok(ConversationMeta {
@@ -186,6 +190,7 @@ fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
         tint: row.get(13)?,
         account: row.get(14)?,
         parent: row.get(15)?,
+        archived_at: row.get(16)?,
     })
 }
 
@@ -220,7 +225,8 @@ impl Store {
                  icon TEXT,
                  tint INTEGER,
                  account TEXT,
-                 parent TEXT
+                 parent TEXT,
+                 archived_at INTEGER
              );
              CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
@@ -242,16 +248,17 @@ impl Store {
                  title TEXT NOT NULL,
                  following INTEGER NOT NULL,
                  read TEXT,
-                 pinned INTEGER NOT NULL DEFAULT 0
+                 pinned INTEGER NOT NULL DEFAULT 0,
+                 archived INTEGER NOT NULL DEFAULT 0
              );",
         )
         .map_err(text)?;
         if db.prepare("SELECT home FROM remote").is_err() {
             db.execute_batch("ALTER TABLE remote ADD COLUMN home TEXT").map_err(text)?;
         }
-        for table in ["conversations", "origins"] {
-            if db.prepare(&format!("SELECT pinned FROM {table}")).is_err() {
-                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"))
+        for (table, column) in [("conversations", "pinned"), ("origins", "pinned"), ("origins", "archived")] {
+            if db.prepare(&format!("SELECT {column} FROM {table}")).is_err() {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"))
                     .map_err(text)?;
             }
         }
@@ -264,6 +271,7 @@ impl Store {
             ("tint", "INTEGER"),
             ("account", "TEXT"),
             ("parent", "TEXT"),
+            ("archived_at", "INTEGER"),
         ] {
             if db.prepare(&format!("SELECT {column} FROM conversations")).is_err() {
                 db.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {column} {kind}")).map_err(text)?;
@@ -295,7 +303,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
                 [id],
-                |row| Ok((read_meta(row)?, row.get(16)?)),
+                |row| Ok((read_meta(row)?, row.get(17)?)),
             )
             .optional()
             .map_err(text)?;
@@ -322,7 +330,7 @@ impl Store {
         self.run(
             &format!(
                 "INSERT OR REPLACE INTO conversations ({META}, messages)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"
             ),
             params![
                 m.id,
@@ -341,6 +349,7 @@ impl Store {
                 m.tint,
                 m.account,
                 m.parent,
+                m.archived_at,
                 serde_json::to_string(&conversation.messages).map_err(text)?
             ],
         )
@@ -351,7 +360,7 @@ impl Store {
         self.run(
             "UPDATE conversations SET title = ?2, provider = ?3, model = ?4, mode = ?5, pace = ?6, cwd = ?7,
                  session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12, icon = ?13, tint = ?14, account = ?15,
-                 parent = ?16 WHERE id = ?1",
+                 parent = ?16, archived_at = ?17 WHERE id = ?1",
             params![
                 m.id,
                 m.title,
@@ -369,6 +378,7 @@ impl Store {
                 m.tint,
                 m.account,
                 m.parent,
+                m.archived_at,
             ],
         )
     }
@@ -381,7 +391,7 @@ impl Store {
     pub fn origins(&self) -> Result<Vec<Origin>, String> {
         let db = self.0.lock().unwrap();
         let mut query = db
-            .prepare("SELECT key, chat, session_id, transcript, title, following, read, pinned FROM origins")
+            .prepare("SELECT key, chat, session_id, transcript, title, following, read, pinned, archived FROM origins")
             .map_err(text)?;
         let rows = query.query_map([], |row| {
             Ok(Origin {
@@ -393,6 +403,7 @@ impl Store {
                 following: row.get(5)?,
                 read: row.get(6)?,
                 pinned: row.get(7)?,
+                archived: row.get(8)?,
             })
         });
         rows.map_err(text)?.collect::<Result<_, _>>().map_err(text)
@@ -403,21 +414,17 @@ impl Store {
     }
 
     pub fn save_origin(&self, origin: &Origin) -> Result<(), String> {
-        let Origin { key, chat, session_id, transcript, title, following, read, pinned } = origin;
+        let Origin { key, chat, session_id, transcript, title, following, read, pinned, archived } = origin;
         self.run(
-            "INSERT OR REPLACE INTO origins (key, chat, session_id, transcript, title, following, read, pinned)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![key, chat, session_id, transcript, title, following, read, pinned],
+            "INSERT OR REPLACE INTO origins (key, chat, session_id, transcript, title, following, read, pinned, archived)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![key, chat, session_id, transcript, title, following, read, pinned, archived],
         )
     }
 
     /// From here on the chat is ClankerGUI's own. What stays keeps it from being brought in again.
     pub fn stop_following(&self, chat: &str) -> Result<(), String> {
         self.run("UPDATE origins SET following = 0 WHERE chat = ?1", [chat])
-    }
-
-    pub fn forget_origin(&self, chat: &str) -> Result<(), String> {
-        self.run("DELETE FROM origins WHERE chat = ?1", [chat])
     }
 
     fn run(&self, sql: &str, values: impl rusqlite::Params) -> Result<(), String> {
@@ -575,6 +582,7 @@ mod tests {
                 tint: Some(3),
                 account: Some("work".into()),
                 parent: Some("main".into()),
+                archived_at: Some(7),
             },
             messages: vec![json!({ "role": "user", "text": "héllo 🤖" })],
         };

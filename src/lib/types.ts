@@ -183,6 +183,8 @@ export interface ConversationMeta {
   account: string | null;
   /** The chat it works beside, if it is a lane. */
   parent: string | null;
+  /** When it was put away, in milliseconds since 1970. */
+  archivedAt: number | null;
 }
 
 export interface Conversation extends ConversationMeta {

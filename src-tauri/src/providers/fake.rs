@@ -108,6 +108,7 @@ type Clouds = BTreeMap<String, (CloudStatus, i64, Vec<&'static str>)>;
 #[derive(Default)]
 pub struct FakeCloud {
     chats: Mutex<Clouds>,
+    archived: Mutex<Vec<String>>,
     pub heard: Mutex<Vec<String>>,
 }
 
@@ -128,6 +129,7 @@ impl FakeCloud {
             repository: None,
             branch: None,
             link: String::new(),
+            archived: self.archived.lock().unwrap().contains(id),
             // Such as "one-lane".
             parent: id.split_once('-').map(|(main, _)| main.into()),
         };
@@ -205,7 +207,12 @@ impl Provider for FakeCloud {
         self.heard.lock().unwrap().push(match change {
             CloudChange::Title(title) => format!("{id}: called {title}"),
             CloudChange::Pinned(pinned) => format!("{id}: pinned {pinned}"),
-            CloudChange::Archive => format!("{id}: archived"),
+            CloudChange::Archived(archived) => {
+                let mut all = self.archived.lock().unwrap();
+                all.retain(|other| other != id);
+                all.extend(archived.then(|| id.to_string()));
+                format!("{id}: archived {archived}")
+            }
         });
         Ok(())
     }

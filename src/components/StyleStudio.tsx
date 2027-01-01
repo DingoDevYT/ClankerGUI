@@ -85,7 +85,7 @@ function useFiles(id: string) {
 export function StyleStudio({ id }: { id: string }) {
   const folder = useStyles((s) => s.own.find((o) => o.id === id)?.folder);
   const name = useStyles((s) => (s.look.id === id ? s.look.manifest.name : s.own.find((o) => o.id === id)?.manifest?.name)) ?? "Your style";
-  const old = useApp((s) => s.chats.find((c) => folder && c.cwd === folder)?.id);
+  const old = useApp((s) => s.chats.find((c) => folder && c.cwd === folder && !c.archivedAt)?.id);
   const [made, setMade] = useState<string | null>(null);
   const chatId = made ?? old ?? null;
   const chat = useApp((s) => (chatId ? s.open[chatId] : undefined));

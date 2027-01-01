@@ -54,7 +54,7 @@ const meta = (id: string, patch: Partial<ConversationMeta> = {}): ConversationMe
   cwd: null,
   sessionId: null,
   updatedAt: 1,
-  pinned: false, icon: null, tint: null, account: null, parent: null,
+  pinned: false, icon: null, tint: null, account: null, parent: null, archivedAt: null,
   ...patch,
 });
 const text = (value: string): ProviderEvent => ({ type: "textDelta", text: value, parentId: null });

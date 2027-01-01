@@ -107,8 +107,9 @@ impl Hub {
         Ok(chat.parent.as_deref().and_then(find).unwrap_or(chat).clone())
     }
 
+    /// Those that were put away are left out.
     fn lanes(&self, main: &str) -> Result<Vec<ConversationMeta>, String> {
-        Ok(self.store.list()?.into_iter().filter(|chat| chat.parent.as_deref() == Some(main)).collect())
+        Ok(self.store.list()?.into_iter().filter(|chat| chat.parent.as_deref() == Some(main) && chat.archived_at.is_none()).collect())
     }
 
     /// Answers what a chat's `claude` says to the app's own tools, one message of the Model Context Protocol.

@@ -494,6 +494,9 @@ export const renameChat = (id: string, title: string) =>
 
 export const pinChat = (id: string, pinned: boolean) => changeMeta(id, { pinned }, () => api.pinConversation(id, pinned));
 
+export const archiveChat = (id: string, archived: boolean) =>
+  changeMeta(id, { archivedAt: archived ? Date.now() : null }, () => api.archiveConversation(id, archived));
+
 export const setChatIcon = (id: string, look: Pick<ConversationMeta, "icon" | "tint">) => changeMeta(id, look, () => api.setChatIcon(id, look.icon, look.tint));
 
 export const deleteChat = (id: string) => api.deleteConversation(id).catch(report);
@@ -581,7 +584,7 @@ export function submitDraft() {
   const options = pickOptions(chatOptions(state));
   if (!state.runs[id]) {
     const title = draft.text.split("\n")[0] || "New chat";
-    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, messages: [], seq: 0 };
+    const chat = activeChat(state) ?? { ...options, id, title, sessionId: null, updatedAt: Date.now(), pinned: false, icon: null, tint: null, archivedAt: null, messages: [], seq: 0 };
     // Named after the chat, so `advance` can swap this stand-in for the real message.
     const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
     set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
@@ -662,8 +665,9 @@ function receive(event: ServerEvent) {
     }
     case "cloud": {
       const { id, chat } = event;
-      const { cloud, runs, activeId } = get();
-      const stopped = cloud[id]?.status === "working" && chat.status !== "working" && !runs[id];
+      const { cloud, runs, chats, activeId } = get();
+      const archived = chats.some((c) => c.id === id && c.archivedAt);
+      const stopped = cloud[id]?.status === "working" && chat.status !== "working" && !runs[id] && !archived;
       set((s) => ({ cloud: { ...s.cloud, [id]: chat }, unread: stopped && activeId !== id ? { ...s.unread, [id]: true } : s.unread }));
       if (chat.status === "asking" && cloud[id] && cloud[id].status !== "asking") alertUser(id, "Needs your answer on claude.ai");
       else if (stopped) alertUser(id, chat.status === "failed" ? "Something went wrong" : "Finished");
@@ -733,7 +737,7 @@ let rawId = 0;
 
 function trackRun(s: AppState, id: string, event: TurnEvent): Partial<AppState> {
   if (event.type === "turnStarted") return { runs: { ...s.runs, [id]: event.run } };
-  if (event.type === "turnEnded") return { runs: omit(s.runs, id), unread: { ...s.unread, [id]: s.activeId !== id } };
+  if (event.type === "turnEnded") return { runs: omit(s.runs, id), unread: { ...s.unread, [id]: s.activeId !== id && !event.meta.archivedAt } };
   if (!s.runs[id]) return {};
   let { status, permissions } = s.runs[id];
   const lines: RawLine[] = [];

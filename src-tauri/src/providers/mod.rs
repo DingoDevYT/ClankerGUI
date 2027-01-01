@@ -184,13 +184,14 @@ pub struct CloudChat {
     pub link: String,
     /// The chat that started it to work beside it.
     pub parent: Option<String>,
+    pub archived: bool,
 }
 
 pub enum CloudChange<'a> {
     Title(&'a str),
     Pinned(bool),
-    /// Puts it away, which also ends its work.
-    Archive,
+    /// Puts it away, which also ends its work, or brings it back.
+    Archived(bool),
 }
 
 #[derive(Serialize, Default)]
@@ -464,7 +465,7 @@ pub trait Provider: Send + Sync {
     ) -> Result<Option<String>, String> {
         Err(format!("{} cannot be controlled from another app.", self.info().name))
     }
-    /// The chats an account has in the cloud, without those that were put away.
+    /// The chats an account has in the cloud.
     async fn cloud_chats(&self, _settings: &Settings, _account: &str) -> Result<Vec<CloudChat>, String> {
         Ok(vec![])
     }

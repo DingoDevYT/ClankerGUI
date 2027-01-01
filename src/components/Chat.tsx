@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { activeChat, activeRun, goHome, startFresh, startSetUp, useApp } from "../lib/store";
 import type { ChatOptions, Conversation, Draft } from "../lib/types";
 import { useLayout } from "../styles/runtime";
+import { ArchivedNotice } from "./Archive";
 import { CloudAsks } from "./Cloud";
 import { Composer } from "./Composer";
 import { Home, NeedsYou, useGreeting } from "./Home";
@@ -126,17 +127,23 @@ function Thread({ chat }: { chat: Conversation }) {
       </div>
       <div className="px-6 pb-4 max-md:px-3">
         <div className={COLUMN}>
-          <SetupNotice />
-          <StyleSlot name="above-message-box" />
-          {run?.permissions[0] ? (
-            <Shield>
-              <PermissionCard key={run.permissions[0].id} chat={chat} request={run.permissions[0]} />
-            </Shield>
+          {chat.archivedAt ? (
+            <ArchivedNotice chat={chat} />
           ) : (
-            <Perch chat={chat} />
+            <>
+              <SetupNotice />
+              <StyleSlot name="above-message-box" />
+              {run?.permissions[0] ? (
+                <Shield>
+                  <PermissionCard key={run.permissions[0].id} chat={chat} request={run.permissions[0]} />
+                </Shield>
+              ) : (
+                <Perch chat={chat} />
+              )}
+              <CloudAsks chat={chat} />
+              <Composer placeholder="Reply" />
+            </>
           )}
-          <CloudAsks chat={chat} />
-          <Composer placeholder="Reply" />
         </div>
       </div>
     </>

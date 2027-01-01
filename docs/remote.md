@@ -25,7 +25,8 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `answer_permission` | `conversationId, requestId, decision, message: string or null` | nothing | yes |
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
 | `rename_conversation` | `id, title` | nothing; a chat in the cloud is renamed there too | yes |
-| `delete_conversation` | `id` | nothing; a chat in the cloud is archived there | yes |
+| `archive_conversation` | `id, archived: boolean` | nothing; puts a chat away with its lanes, which ends their work, or brings them back. A chat in the cloud is archived there too | yes |
+| `delete_conversation` | `id` | nothing; not for chats in the cloud | yes |
 | `save_settings` | `settings` | nothing | theme, name, model, effort, mode, pace, `loadouts`, `recentSkills`, `usageLook`, `usageWindow` and `account` only |
 | `save_image` | raw bytes on desktop, `{ data }` in base64 on phones | path | yes |
 | `save_file` | raw bytes, with the name in base64 as the header `name` | path | no |

@@ -130,7 +130,7 @@ export function HelpersPanel({ chat }: { chat: Conversation }) {
   }, [chat.messages, wanted]);
   const tint = chatTint(chat);
   const helpers = useMemo(() => (reply ? findHelpers(reply.parts, tint) : []), [reply, tint]);
-  const lanes = useApp((s) => s.chats.some((c) => c.parent === chat.id));
+  const lanes = useApp((s) => s.chats.some((c) => c.parent === chat.id && !c.archivedAt));
   if (!reply && lanes) return <Everyone helpers={helpers} chat={chat} lanes />;
   if (!reply) {
     return (

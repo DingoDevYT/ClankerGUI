@@ -41,6 +41,8 @@ export const api = {
   lookInCloud: () => call<void>("look_in_cloud"),
   renameConversation: (id: string, title: string) => call<void>("rename_conversation", { id, title }),
   pinConversation: (id: string, pinned: boolean) => call<void>("pin_conversation", { id, pinned }),
+  /** Archiving ends what the chat has going on. Its lanes go and come along. */
+  archiveConversation: (id: string, archived: boolean) => call<void>("archive_conversation", { id, archived }),
   setChatIcon: (id: string, icon: string | null, tint: number | null) => call<void>("set_chat_icon", { id, icon, tint }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
   setChatOptions: (conversationId: string, options: ChatOptions) =>

@@ -121,7 +121,7 @@ function ChatPicker({ picked, onChange }: { picked: Set<string>; onChange: (pick
   const chats = useApp((s) => s.chats);
   const [all, setAll] = useState(false);
   // Sorted once, so rows do not move about under the finger. The cloud works at night by itself.
-  const sorted = useMemo(() => chats.filter((chat) => !inCloud(useApp.getState(), chat)).sort((a, b) => Number(picked.has(b.id)) - Number(picked.has(a.id))), [chats]);
+  const sorted = useMemo(() => chats.filter((chat) => !chat.archivedAt && !inCloud(useApp.getState(), chat)).sort((a, b) => Number(picked.has(b.id)) - Number(picked.has(a.id))), [chats]);
   const shown = all ? sorted : sorted.slice(0, Math.max(SHOWN, picked.size));
   const toggle = (id: string, on: boolean) => onChange(new Set(on ? [...picked, id] : [...picked].filter((other) => other !== id)));
   return (

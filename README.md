@@ -23,6 +23,7 @@ This is an early version. The phone app has not been tried on many phones yet.
 ## What it does
 
 - Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
+- Put a chat away without losing it: archived chats wait at the end of the list, with a search, and come back with one click.
 - Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along. So does Claude in Chrome, if you have it on by default in Claude Code.
 - Chats keep working while ClankerGUI updates, or when you close it. Open it again and you are back in the middle of them.
 - Send now: Claude drops the step it is on, reads your queued message at once and goes on from there.

@@ -70,7 +70,8 @@ function LoadoutChip({ loadout, on, onApply }: { loadout: Loadout; on: boolean; 
 /** Ways to fill in the whole screen at once: your loadouts, or what another chat uses. */
 export function LoadoutBar({ choices, onTake }: { choices: Choices; onTake: (from: Choices) => void }) {
   const loadouts = useApp((s) => s.settings.loadouts);
-  const chats = useApp((s) => s.chats);
+  const all = useApp((s) => s.chats);
+  const chats = all.filter((chat) => !chat.archivedAt);
   const [copying, setCopying] = useState(false);
   if (!loadouts.length && !chats.length) return null;
   const find = (query: string) => {
