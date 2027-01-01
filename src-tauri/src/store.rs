@@ -116,6 +116,9 @@ pub struct ConversationMeta {
     /// The account it always works as; None follows the setting.
     #[serde(default)]
     pub account: Option<String>,
+    /// The chat it works beside, if it is a lane.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -162,7 +165,7 @@ pub struct Device {
     pub last_seen_at: Option<i64>,
 }
 
-const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint, account";
+const META: &str = "id, title, provider, model, mode, pace, cwd, session_id, updated_at, setup, effort, pinned, icon, tint, account, parent";
 
 fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
     Ok(ConversationMeta {
@@ -182,6 +185,7 @@ fn read_meta(row: &Row) -> rusqlite::Result<ConversationMeta> {
         icon: row.get(12)?,
         tint: row.get(13)?,
         account: row.get(14)?,
+        parent: row.get(15)?,
     })
 }
 
@@ -215,7 +219,8 @@ impl Store {
                  pinned INTEGER NOT NULL DEFAULT 0,
                  icon TEXT,
                  tint INTEGER,
-                 account TEXT
+                 account TEXT,
+                 parent TEXT
              );
              CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS remote (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, address TEXT);
@@ -258,6 +263,7 @@ impl Store {
             ("icon", "TEXT"),
             ("tint", "INTEGER"),
             ("account", "TEXT"),
+            ("parent", "TEXT"),
         ] {
             if db.prepare(&format!("SELECT {column} FROM conversations")).is_err() {
                 db.execute_batch(&format!("ALTER TABLE conversations ADD COLUMN {column} {kind}")).map_err(text)?;
@@ -289,7 +295,7 @@ impl Store {
             .query_row(
                 &format!("SELECT {META}, messages FROM conversations WHERE id = ?1"),
                 [id],
-                |row| Ok((read_meta(row)?, row.get(15)?)),
+                |row| Ok((read_meta(row)?, row.get(16)?)),
             )
             .optional()
             .map_err(text)?;
@@ -316,7 +322,7 @@ impl Store {
         self.run(
             &format!(
                 "INSERT OR REPLACE INTO conversations ({META}, messages)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)"
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
             ),
             params![
                 m.id,
@@ -334,6 +340,7 @@ impl Store {
                 m.icon,
                 m.tint,
                 m.account,
+                m.parent,
                 serde_json::to_string(&conversation.messages).map_err(text)?
             ],
         )
@@ -343,7 +350,8 @@ impl Store {
     pub fn save_meta(&self, m: &ConversationMeta) -> Result<(), String> {
         self.run(
             "UPDATE conversations SET title = ?2, provider = ?3, model = ?4, mode = ?5, pace = ?6, cwd = ?7,
-                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12, icon = ?13, tint = ?14, account = ?15 WHERE id = ?1",
+                 session_id = ?8, updated_at = ?9, setup = ?10, effort = ?11, pinned = ?12, icon = ?13, tint = ?14, account = ?15,
+                 parent = ?16 WHERE id = ?1",
             params![
                 m.id,
                 m.title,
@@ -360,6 +368,7 @@ impl Store {
                 m.icon,
                 m.tint,
                 m.account,
+                m.parent,
             ],
         )
     }
@@ -565,6 +574,7 @@ mod tests {
                 icon: Some("rocket".into()),
                 tint: Some(3),
                 account: Some("work".into()),
+                parent: Some("main".into()),
             },
             messages: vec![json!({ "role": "user", "text": "héllo 🤖" })],
         };

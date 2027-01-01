@@ -35,7 +35,7 @@ test("changing the job keeps what you chose yourself", () => {
 });
 
 const chat = (patch: Partial<ConversationMeta>): ConversationMeta => ({
-  id: "a", title: "A", provider: "p", model: "m", effort: "high", mode: "manual", pace: "quiet", setup: null, cwd: "C:\\site", sessionId: null, updatedAt: 1, pinned: false, icon: null, tint: null, account: null, ...patch,
+  id: "a", title: "A", provider: "p", model: "m", effort: "high", mode: "manual", pace: "quiet", setup: null, cwd: "C:\\site", sessionId: null, updatedAt: 1, pinned: false, icon: null, tint: null, account: null, parent: null, ...patch,
 });
 
 test("copying a chat takes everything but its goal", () => {

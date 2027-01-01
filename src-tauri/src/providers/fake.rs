@@ -128,6 +128,8 @@ impl FakeCloud {
             repository: None,
             branch: None,
             link: String::new(),
+            // Such as "one-lane".
+            parent: id.split_once('-').map(|(main, _)| main.into()),
         };
         self.chats.lock().unwrap().iter().map(chat).collect()
     }

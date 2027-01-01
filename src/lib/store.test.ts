@@ -54,7 +54,7 @@ const meta = (id: string, patch: Partial<ConversationMeta> = {}): ConversationMe
   cwd: null,
   sessionId: null,
   updatedAt: 1,
-  pinned: false, icon: null, tint: null, account: null,
+  pinned: false, icon: null, tint: null, account: null, parent: null,
   ...patch,
 });
 const text = (value: string): ProviderEvent => ({ type: "textDelta", text: value, parentId: null });
@@ -279,7 +279,7 @@ test("a reconnect fetches the open chat again and catches up on what was missed"
 test("options are kept per chat and remembered, except bypass", async () => {
   await openIdle("a");
   store.setOptions({ mode: "bypassPermissions", pace: "blitz" });
-  assert.deepEqual(sent("set_chat_options")[0].params.options, { provider: "p", model: "m", effort: "default", mode: "bypassPermissions", pace: "blitz", setup: null, cwd: null, account: null });
+  assert.deepEqual(sent("set_chat_options")[0].params.options, { provider: "p", model: "m", effort: "default", mode: "bypassPermissions", pace: "blitz", setup: null, cwd: null, account: null, parent: null });
   assert.deepEqual([get().settings.mode, get().settings.pace], ["manual", "blitz"]);
   sent("set_chat_options")[0].reject("Not from a phone.");
   await settle();

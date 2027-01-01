@@ -165,6 +165,7 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | --- | --- |
 | `app` | The whole window |
 | `header` | The bar above the chat |
+| `main-chat` | The way from a lane to its main chat, before the title |
 | `title` | The chat's title in it |
 | `sidebar` | The sidebar |
 | `sidebar-top` | Its first row |
@@ -175,6 +176,7 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `project-name` | Its name |
 | `chat` | One chat in the list; [data-on] is the open one, [data-running] one at work |
 | `chat-title` | That chat's name |
+| `lanes` | The lanes of a chat, below it in the list |
 | `sidebar-bottom` | The sidebar's last row |
 | `account` | The account in use, or whether Claude is there, in that row |
 | `account-picture` | An account's picture or first letter, wherever it shows |
@@ -191,6 +193,7 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `column` | The column the messages and the message box are in |
 | `yours` | One of the owner's messages, with its attachments |
 | `bubble` | The text of it |
+| `from-chat` | A message from another chat: what a lane was told, or how it ended |
 | `reply` | One of Claude's messages |
 | `answer` | Text in it, with p, ul, table, code and so on inside |
 | `code` | A block of code |
@@ -203,6 +206,7 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `clank` | Clank, wherever he is drawn |
 | `conveyor` | The conveyor belt with the helpers |
 | `status` | What the chat is doing right now |
+| `lanes-button` | How many lanes the chat has, in that row |
 | `jobs` | The button at the end of that row, when something runs in the background or is scheduled |
 | `composer` | The message box with everything around it |
 | `message-box` | The box itself |

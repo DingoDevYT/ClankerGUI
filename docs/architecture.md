@@ -11,7 +11,13 @@
 5. `receive` in `src/lib/store.ts` applies the same events in the same way (`src/lib/conversation.ts`), and React draws the difference.
 6. When the provider returns, `turnEnded` carries the finished reply, and the next queued message starts.
 
-A turn can also begin without anyone here: from the Claude app, from a background job that ends, from a schedule, or in the cloud. The provider reports those through `Outside`, and from step 4 on they are like any other.
+A turn can also begin without anyone here: from another chat, from the Claude app, from a background job that ends, from a schedule, or in the cloud. The provider reports those through `Outside`, and from step 4 on they are like any other.
+
+## Lanes
+
+A lane is an ordinary chat with a `parent`. Claude starts and follows lanes with tools the app has itself (`src-tauri/src/hub/lanes.rs`), and no server runs for those: each `claude` is told of a tool server of the type `sdk`, sends what it has to say to it as a control request (`mcp_message`), and `Outside::tools` answers on the same line. After a restart the app reads such requests again, so it waits until it has caught up and then answers only those that nobody answered.
+
+A message that a chat wrote has `by`, with the id of that chat. With `report` in it, `Hub::finish` sends how the reply ended back to that chat.
 
 ## What runs where
 
@@ -47,6 +53,7 @@ Claude Code's own transcripts stay where it keeps them.
 | --- | --- |
 | `src-tauri/src/main.rs` | The commands the window may call, and starting everything |
 | `src-tauri/src/hub.rs` | Chats, running turns, queues, connected screens, chats in the cloud |
+| `src-tauri/src/hub/lanes.rs` | Lanes: the tools Claude has for them, and reporting back |
 | `src-tauri/src/conversation.rs` | How an event changes a message |
 | `src-tauri/src/store.rs` | The database, and `Settings` |
 | `src-tauri/src/providers/mod.rs` | The `Provider` trait, the events every provider sends, and the registry |
@@ -79,6 +86,7 @@ Claude Code's own transcripts stay where it keeps them.
 | `src/components/Composer.tsx`, `src/components/Pickers.tsx` | The message box, the queue, and the choices for a chat |
 | `src/components/PermissionCard.tsx` | A question that needs a yes or no |
 | `src/components/Perch.tsx`, `src/components/Conveyor.tsx`, `src/components/HelpersPanel.tsx` | Clank and what helpers are doing |
+| `src/components/Lanes.tsx`, `src/lib/lanes.ts` | Lanes: below their main chat in the list, in the side panel, and the messages they send |
 | `src/components/SidePanel.tsx`, `src/components/Jobs.tsx` | The side panel and its tabs |
 | `src/components/SetupScreen.tsx`, `src/components/SetupParts.tsx`, `src/components/SessionSettings.tsx` | Setting up a chat, and changing that later |
 | `src/components/SettingsDialog.tsx` | Settings, with a component for each tab |

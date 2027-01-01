@@ -1,3 +1,5 @@
+mod lanes;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
@@ -66,6 +68,16 @@ const BYPASS: &str = "bypassPermissions";
 pub struct Draft {
     pub text: String,
     pub attachments: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
+}
+
+/// The chat that wrote a message, when it was not a person.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct By {
+    pub chat: String,
+    /// It wants to be told how the reply ends.
+    pub report: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -80,6 +92,9 @@ pub struct ChatOptions {
     pub cwd: Option<String>,
     #[serde(default)]
     pub account: Option<String>,
+    /// For a lane, the chat it works beside. Only counts as the chat is made.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -444,7 +459,7 @@ impl Hub {
             overnight: OnceLock::new(),
         });
         for provider in hub.registry.all() {
-            let [turns, again, links, beside] = [(); 4].map(|_| Arc::downgrade(&hub));
+            let [turns, again, links, beside, tools] = [(); 5].map(|_| Arc::downgrade(&hub));
             provider.on_outside(Outside {
                 turn: Arc::new(move |id, text| turns.upgrade()?.outside_turn(id, text)),
                 resume: Arc::new(move |id, turn| again.upgrade()?.resume_turn(id, turn)),
@@ -458,6 +473,7 @@ impl Hub {
                         hub.state.lock().unwrap().set_background(&hub.store, id, background);
                     }
                 }),
+                tools: Arc::new(move |id, message| tools.upgrade().map_or(Value::Null, |hub| hub.answer_tools(id, message))),
             });
         }
         hub
@@ -493,7 +509,7 @@ impl Hub {
         }
         if closing.version != version {
             for id in self.cut_off() {
-                let _ = self.send(id, Draft { text: CARRY_ON.into(), attachments: vec![] }, None, Client::Host);
+                let _ = self.send(id, Draft { text: CARRY_ON.into(), ..Default::default() }, None, Client::Host);
             }
         }
         let _ = self.store.save_closing(&Closing { version: version.into(), ..Default::default() });
@@ -663,6 +679,7 @@ impl Hub {
                         icon: None,
                         tint: None,
                         account: None,
+                        parent: None,
                     };
                     self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                     self.store.save_origin(&Origin {
@@ -763,7 +780,7 @@ impl Hub {
             if let Client::Phone(_) = client {
                 self.check_options(&options, Some(meta))?;
             }
-            let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account } = options;
+            let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account, parent: _ } = options;
             let session_id = meta.session_id.take().filter(|_| meta.provider == provider);
             *meta = ConversationMeta { provider, model, effort, mode, pace, setup, cwd, account, session_id, ..meta.clone() };
             Ok(())
@@ -870,7 +887,7 @@ impl Hub {
                 let old = chats.iter().find(|old| old.id == chat.id);
                 let running = state.runs.contains_key(&chat.id);
                 let (title, model, effort) = (chat.title.clone(), chat.model.clone(), chat.effort.clone());
-                let pinned = chat.pinned;
+                let (pinned, parent) = (chat.pinned, chat.parent.clone());
                 match old {
                     None => {
                         let meta = ConversationMeta {
@@ -889,13 +906,14 @@ impl Hub {
                             icon: None,
                             tint: None,
                             account: Some(account.into()),
+                            parent,
                         };
                         self.store.save(&Conversation { meta: meta.clone(), messages: vec![] })?;
                         state.emit(ServerEvent::Chat { meta });
                     }
                     Some(old) if !running => {
                         let updated_at = old.updated_at.max(chat.updated_at);
-                        let meta = ConversationMeta { title, model, effort, pinned, updated_at, ..old.clone() };
+                        let meta = ConversationMeta { title, model, effort, pinned, parent, updated_at, ..old.clone() };
                         if meta != *old {
                             self.store.save_meta(&meta)?;
                             state.emit(ServerEvent::Chat { meta });
@@ -983,6 +1001,8 @@ impl Hub {
             return Err("There is nothing to send.".into());
         }
         self.catch_up(&id)?;
+        // Only the app itself can tell that another chat wrote it.
+        let draft = Draft { by: draft.by.filter(|_| client == Client::Host), ..draft };
         let state = &mut *self.state.lock().unwrap();
         if !draft.attachments.is_empty() && self.chat(state, &id).is_ok_and(|chat| self.cloud_of(&chat.meta).is_some()) {
             return Err("Files cannot be sent to a cloud session from here.".into());
@@ -1006,15 +1026,17 @@ impl Hub {
             (Some(chat), _) => chat,
             (None, None) => return Err("That chat no longer exists.".into()),
             (None, Some(options)) => {
+                let main = options.parent.as_deref().map(|id| self.main_chat(id)).transpose()?;
                 if is_phone {
-                    self.check_options(&options, None)?;
+                    // A lane may do what its main chat may.
+                    self.check_options(&options, main.as_ref())?;
                 }
-                let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account } = options;
+                let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account, .. } = options;
                 let title = title(&draft.text, &draft.attachments);
                 let (session_id, updated_at) = (None, now_ms());
-                let (pinned, icon, tint) = (false, None, None);
+                let (pinned, icon, tint, parent) = (false, None, None, main.map(|main| main.id));
                 let meta = ConversationMeta {
-                    id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned, icon, tint, account,
+                    id, title, provider, model, effort, mode, pace, cwd, session_id, updated_at, setup, pinned, icon, tint, account, parent,
                 };
                 Conversation { meta, messages: vec![] }
             }
@@ -1063,7 +1085,7 @@ impl Hub {
             return None;
         }
         let chat = self.store.get(id).ok()?;
-        let draft = text.map(|text| Draft { text, attachments: vec![] });
+        let draft = text.map(|text| Draft { text, ..Default::default() });
         let control = self.begin(state, chat, draft.as_ref(), None);
         Some(self.follow_outside(id, control))
     }
@@ -1271,6 +1293,7 @@ impl Hub {
         }
         let reply = run.chat.messages.last().cloned().unwrap_or_default();
         state.emit(ServerEvent::TurnEnded { meta: run.chat.meta.clone(), reply });
+        self.report_back(state, &run.chat, &run.turn);
         match state.queues.remove(id) {
             Some(mut queue) if completed => {
                 let next = queue.remove(0);
@@ -1626,7 +1649,7 @@ impl Hub {
     }
 
     fn check_options(&self, options: &ChatOptions, current: Option<&ConversationMeta>) -> Result<(), String> {
-        let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account } = options;
+        let ChatOptions { provider, model, effort, mode, pace, setup, cwd, account, .. } = options;
         self.check_account(account.as_deref().unwrap_or_default())?;
         self.check_choices(provider, model, effort, mode, pace, current.map(|m| m.mode.as_str()))?;
         let before = current.and_then(|meta| meta.setup.as_ref());
@@ -1696,9 +1719,13 @@ fn in_use(settings: &Settings) -> String {
     settings.accounts.iter().find(free).map_or(OWN.into(), |account| account.id.clone())
 }
 
-fn user_message(Draft { text, attachments }: &Draft) -> Value {
+fn user_message(Draft { text, attachments, by }: &Draft) -> Value {
     let parts = [json!({ "type": "text", "text": text.trim() })];
-    json!({ "id": random::<16>(), "role": "user", "parts": parts, "attachments": attachments })
+    let mut message = json!({ "id": random::<16>(), "role": "user", "parts": parts, "attachments": attachments });
+    if let Some(by) = by {
+        message["by"] = json!(by);
+    }
+    message
 }
 
 fn empty_reply(id: &str, started_at: i64) -> Value {
@@ -1706,7 +1733,7 @@ fn empty_reply(id: &str, started_at: i64) -> Value {
 }
 
 /// What the provider is told for a message, and the pictures that go with it.
-fn spoken(Draft { text, attachments }: &Draft) -> (String, Vec<PathBuf>) {
+fn spoken(Draft { text, attachments, .. }: &Draft) -> (String, Vec<PathBuf>) {
     let list = attachments.iter().map(|path| format!("- {path}")).collect::<Vec<_>>().join("\n");
     let prompt = match (text.trim(), list.as_str()) {
         (text, "") => text.into(),
@@ -1723,7 +1750,7 @@ fn unspoken(text: &str) -> Draft {
         None => text.rsplit_once("\n\nAttached:\n").unwrap_or((text, "")),
     };
     let attachments = list.lines().filter_map(|line| line.strip_prefix("- ")).map(String::from).collect();
-    Draft { text: text.into(), attachments }
+    Draft { text: text.into(), attachments, by: None }
 }
 
 /// Commands that never ask can do anything, just like the bypass mode phones may not pick.
@@ -1828,11 +1855,12 @@ pub mod tests {
             setup: None,
             cwd: None,
             account: None,
+            parent: None,
         }
     }
 
     fn draft(text: &str, attachments: &[&str]) -> Draft {
-        Draft { text: text.into(), attachments: attachments.iter().map(|a| a.to_string()).collect() }
+        Draft { text: text.into(), attachments: attachments.iter().map(|a| a.to_string()).collect(), by: None }
     }
 
     fn say(hub: &Arc<Hub>, text: &str, client: Client) {
@@ -1844,7 +1872,7 @@ pub mod tests {
     }
 
     /// Every event up to and including the first that matches.
-    async fn until(
+    pub async fn until(
         events: &mut UnboundedReceiver<ServerEvent>,
         matches: impl Fn(&ServerEvent) -> bool,
     ) -> Vec<ServerEvent> {
@@ -2354,6 +2382,17 @@ pub mod tests {
         assert_eq!(list(&hub).len(), 1, "not again so soon");
         hub.look_in_cloud(Duration::ZERO).await;
         assert!(list(&hub).is_empty());
+    }
+
+    #[tokio::test]
+    async fn lanes_in_the_cloud_know_their_main_chat() {
+        let (hub, cloud) = cloud_hub();
+        for id in ["one", "one-lane"] {
+            cloud.change(|chats| _ = chats.insert(id.into(), (CloudStatus::Idle, 5, vec![])));
+        }
+        hub.look_in_cloud(Duration::ZERO).await;
+        let parent = |id: &str| hub.store.get(id).unwrap().meta.parent;
+        assert_eq!((parent("one"), parent("one-lane").as_deref()), (None, Some("one")));
     }
 
     #[tokio::test]

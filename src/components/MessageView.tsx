@@ -7,6 +7,7 @@ import type { Media, Message, Part, ToolPart } from "../lib/types";
 import { Activity } from "./Activity";
 import { Attachment } from "./Attachment";
 import { Files } from "./Files";
+import { FromChat } from "./Lanes";
 import { Markdown } from "./Markdown";
 import { Gallery } from "./Media";
 import { SetupLine } from "./SetupLine";
@@ -24,7 +25,8 @@ function UserMessage({ message }: { message: Message }) {
           ))}
         </div>
       )}
-      {text && (
+      {message.by && <FromChat message={message} text={text} />}
+      {text && !message.by && (
         <div data-part="bubble" className="selectable max-w-[80%] rounded-[1.25rem] rounded-br-md bg-[var(--bubble,var(--surface))] px-4 py-2.5 text-[0.9375rem] wrap-anywhere whitespace-pre-wrap text-[color:var(--bubble-ink,var(--fg))]">{text}</div>
       )}
     </div>

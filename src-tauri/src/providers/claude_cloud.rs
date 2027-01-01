@@ -139,6 +139,7 @@ fn read_chat(row: &Value) -> Option<CloudChat> {
         },
         repository: row["repository"]["name"].as_str().map(String::from),
         branch: text("current_branch").or_else(|| text("branch")),
+        parent: text("parent_session_id").filter(|_| row["detached_from_parent_at"].is_null()),
         id,
     })
 }
@@ -461,6 +462,11 @@ mod tests {
         let chat = read_chat(&row("session_01Ab", "anthropic_cloud", "running")).unwrap();
         assert_eq!((chat.status, chat.updated_at, chat.link.as_str()), (CloudStatus::Working, 1_000, "https://claude.ai/code/session_01Ab"));
         assert_eq!((chat.repository.as_deref(), chat.branch.as_deref(), chat.model.as_str()), (Some("boats"), Some("main"), "default"));
+        let mut lane = row("session_2", "anthropic_cloud", "idle");
+        lane["parent_session_id"] = json!("session_1");
+        assert_eq!((chat.parent, read_chat(&lane).unwrap().parent), (None, Some("session_1".into())));
+        lane["detached_from_parent_at"] = json!("2026-12-30T00:00:00Z");
+        assert_eq!(read_chat(&lane).unwrap().parent, None, "it was let go of");
         assert_eq!(read_chat(&row("session_1", "byoc", "new word")).unwrap().status, CloudStatus::Idle);
         for (id, kind, status) in [("session_1", "bridge", "idle"), ("session_1", "anthropic_cloud", "archived"), ("--resume", "byoc", "idle"), ("session_a b", "byoc", "idle")] {
             assert_eq!(read_chat(&row(id, kind, status)), None, "{id} {kind} {status}");

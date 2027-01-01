@@ -1,10 +1,11 @@
-import { Archive, ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, SlidersHorizontal, Smartphone, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Archive, ChevronRight, Ellipsis, PanelLeft, Pencil, Pin, PinOff, Plus, Settings, SlidersHorizontal, Smartphone, Split, Trash2 } from "lucide-react";
+import { useContext, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { accountName } from "../lib/accounts";
 import { fileName, projectFolder, stylesFolder } from "../lib/conversation";
 import { chatLook, chatTint, countHelpers, currentParts, projectColor } from "../lib/crew";
-import { changeOptions, deleteChat, goHome, inCloud, newChat, openChat, openHelper, openSessionSettings, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
+import { sortLanes } from "../lib/lanes";
+import { changeOptions, deleteChat, goHome, inCloud, newChat, newLane, openChat, openHelper, openSessionSettings, pinChat, renameChat, setRemoteControl, useApp } from "../lib/store";
 import type { ConversationMeta } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { AccountItems, AccountMenu } from "./Accounts";
@@ -12,6 +13,7 @@ import { Avatar } from "./Avatar";
 import { CloudGroups } from "./Cloud";
 import { ClankFace, Mascot } from "./Mascot";
 import { JobsMark } from "./Jobs";
+import { LaneRows, Lanes } from "./Lanes";
 import { OvernightButton } from "./OvernightBar";
 import { Resizer } from "./Resizer";
 import { openProjectMenu, ProjectStyleMenu } from "./StylePicker";
@@ -22,8 +24,21 @@ import { Usage } from "./Usage";
 
 const SHOWN = 6;
 
-/** `sorted` is for a list that says itself which account its chats are on. */
-function ChatRow({ chat, sorted = false }: { chat: ConversationMeta; sorted?: boolean }) {
+interface RowProps {
+  chat: ConversationMeta;
+  /** For a list that says itself which account its chats are on. */
+  sorted?: boolean;
+}
+
+/** A chat, and its lanes below it. */
+const ChatRow = ({ chat, sorted }: RowProps) => (
+  <>
+    <OneRow chat={chat} sorted={sorted} />
+    <LaneRows chat={chat} row={(lane) => <OneRow key={lane.id} chat={lane} sorted={sorted} lane />} />
+  </>
+);
+
+function OneRow({ chat, sorted = false, lane = false }: RowProps & { lane?: boolean }) {
   const active = useApp((s) => s.activeId === chat.id);
   const look = useApp(useShallow((s) => chatLook(s, chat.id)));
   const running = useApp((s) => !!s.runs[chat.id]);
@@ -78,11 +93,11 @@ function ChatRow({ chat, sorted = false }: { chat: ConversationMeta; sorted?: bo
         aria-current={active}
         onClick={() => openChat(chat.id)}
         onDoubleClick={() => setEditing(true)}
-        className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl pl-1.5 text-left"
+        className={`flex min-w-0 flex-1 items-center rounded-xl pl-1.5 text-left ${lane ? "h-9 gap-2" : "h-11 gap-2.5"}`}
       >
         {icons === "clank" && (
           <span className="relative shrink-0">
-            <Mascot form={look.form} size={34} tint={chatTint(chat)} still={!running} />
+            <Mascot form={look.form} size={lane ? 26 : 34} tint={chatTint(chat)} still={!running} />
             {face && <span className="absolute -right-1 -bottom-0.5 rounded-full border-2 border-sidebar">{face}</span>}
           </span>
         )}
@@ -110,7 +125,7 @@ function ChatRow({ chat, sorted = false }: { chat: ConversationMeta; sorted?: bo
         label={`Options for ${chat.title}`}
         width={several ? "w-60" : "w-52"}
         place="bottom span-right"
-        triggerClass="touch-show absolute top-2 right-1.5 grid size-7 place-items-center rounded-lg bg-hover text-muted opacity-0 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
+        triggerClass="touch-show absolute inset-y-0 right-1.5 my-auto grid size-7 place-items-center rounded-lg bg-hover text-muted opacity-0 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100"
         trigger={<Icon of={Ellipsis} size={15} />}
       >
         {!remote && !away && (
@@ -120,6 +135,7 @@ function ChatRow({ chat, sorted = false }: { chat: ConversationMeta; sorted?: bo
             onSelect={() => setRemoteControl(chat.id, !link)}
           />
         )}
+        {!away && !lane && <MenuItem icon={Split} name="New lane" onSelect={() => newLane(chat)} />}
         <MenuItem icon={chat.pinned ? PinOff : Pin} name={chat.pinned ? "Unpin" : "Pin"} onSelect={() => pinChat(chat.id, !chat.pinned)} />
         <MenuItem icon={SlidersHorizontal} name="Session settings" onSelect={() => openSessionSettings(chat.id)} />
         <MenuItem icon={Pencil} name="Rename" onSelect={() => setEditing(true)} />
@@ -135,7 +151,8 @@ function ChatRow({ chat, sorted = false }: { chat: ConversationMeta; sorted?: bo
 export function Project({ cwd, chats }: { cwd: string; chats: ConversationMeta[] }) {
   const [open, setOpen] = useState(true);
   const [all, setAll] = useState(false);
-  const busy = useApp((s) => chats.filter((c) => s.runs[c.id]).length);
+  const lanes = useContext(Lanes);
+  const busy = useApp((s) => chats.some((c) => s.runs[c.id] || lanes.get(c.id)?.some((lane) => s.runs[lane.id])));
   // Chats that make styles go together, and have no use for a style or a new chat of their own.
   const making = !!stylesFolder(`${cwd}\\`);
   const name = making ? "My styles" : cwd ? fileName(cwd) : "No folder";
@@ -152,7 +169,7 @@ export function Project({ cwd, chats }: { cwd: string; chats: ConversationMeta[]
         >
           <span className="truncate font-bold">{name}</span>
           {!open && <Icon of={ChevronRight} size={13} />}
-          {!open && busy > 0 && <span className="working-dot ml-1 size-1.5 rounded-full bg-accent" />}
+          {!open && busy && <span className="working-dot ml-1 size-1.5 rounded-full bg-accent" />}
         </button>
         {!making && (
           <button
@@ -202,16 +219,17 @@ function Pinned({ chats }: { chats: ConversationMeta[] }) {
 export function Projects() {
   const all = useApp((s) => s.chats);
   const providers = useApp((s) => s.providers);
-  const [pinned, chats, cloud] = useMemo(() => {
-    const { pinned = [], here = [], cloud = [] } = Object.groupBy(all, (c) => (c.pinned ? "pinned" : inCloud({ providers }, c) ? "cloud" : "here"));
-    return [pinned, here, cloud];
+  const [pinned, chats, cloud, lanes] = useMemo(() => {
+    const { mains, lanes } = sortLanes(all);
+    const { pinned = [], here = [], cloud = [] } = Object.groupBy(mains, (c) => (c.pinned ? "pinned" : inCloud({ providers }, c) ? "cloud" : "here"));
+    return [pinned, here, cloud, lanes];
   }, [all, providers]);
   const inTheCloud = (others: boolean) => <CloudGroups chats={cloud} others={others} row={(chat) => <ChatRow key={chat.id} chat={chat} sorted />} />;
   // Chats arrive newest first, so projects come out in order of recent use too.
   const projects = useMemo(() => Map.groupBy(chats, (c) => stylesFolder(c.cwd) ?? projectFolder(c.cwd) ?? ""), [chats]);
   if (useLayout("chats") === "recent") {
     return (
-      <>
+      <Lanes value={lanes}>
       <Pinned chats={pinned} />
       {inTheCloud(false)}
       <section data-part="project">
@@ -221,16 +239,16 @@ export function Projects() {
         ))}
       </section>
       {inTheCloud(true)}
-      </>
+      </Lanes>
     );
   }
   return (
-    <>
+    <Lanes value={lanes}>
       <Pinned chats={pinned} />
       {inTheCloud(false)}
       {[...projects].map(([cwd, group]) => <Project key={cwd} cwd={cwd} chats={group} />)}
       {inTheCloud(true)}
-    </>
+    </Lanes>
   );
 }
 

@@ -17,7 +17,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `account_remove` | `id` | nothing; signs it out and forgets it | no |
 | `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it. A chat in the cloud is read again as well; what is new follows as a `chat` event | yes |
 | `look_in_cloud` | | nothing; asks for news of the chats in the cloud, at most every 5 seconds. It also happens by itself every few minutes | yes |
-| `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running | yes |
+| `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running. With `parent` in its options, a new chat becomes a lane of that one | yes |
 | `remove_queued` | `conversationId, itemId` | the `Draft` it was, to put back in the message box, or null if it is on its way already | yes |
 | `send_now` | `conversationId, itemId` | nothing; the running reply drops its current step and reads the queued message at once | yes |
 | `stop_message` | `conversationId` | nothing | yes |
@@ -83,4 +83,4 @@ Claude Code answers for these with its own sign-in, through the control requests
 - `GET /health` answers `{"app": "clankergui"}` without signing in.
 - Pairing codes are 128-bit, single use, last five minutes and die after ten wrong tries. Device tokens are 256-bit; only their SHA-256 is stored. Revoking a device drops its socket at once.
 - The `Host` header must be the served address, and `Origin` must match it, so other web pages cannot reach it.
-- A phone can never set `claudePath`, pick `bypassPermissions`, open a folder no chat has used, or manage phone access. It also cannot start a chat, or save a loadout, whose commands run without asking, let the commands of an older chat do so, or take a chat's setup away.
+- A phone can never set `claudePath`, pick `bypassPermissions`, open a folder no chat has used, or manage phone access. It also cannot start a chat, or save a loadout, whose commands run without asking, let the commands of an older chat do so, or take a chat's setup away. A lane it starts may have what its main chat has, and no more.

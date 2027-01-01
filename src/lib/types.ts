@@ -143,6 +143,8 @@ export interface Message {
   attachments?: string[];
   /** What the setup screen had Claude told along with the first message. */
   setup?: string;
+  /** The chat that wrote it, when it was not you: a lane, or the main chat of one. */
+  by?: { chat: string };
   summary?: TurnSummary;
   error?: string;
   /** When a reply began, in milliseconds since 1970. */
@@ -179,6 +181,8 @@ export interface ConversationMeta {
   tint: number | null;
   /** The account it always works as; null follows `settings.account`. */
   account: string | null;
+  /** The chat it works beside, if it is a lane. */
+  parent: string | null;
 }
 
 export interface Conversation extends ConversationMeta {
@@ -292,6 +296,8 @@ export interface Settings {
 export interface Draft {
   text: string;
   attachments: string[];
+  /** See `Message`. */
+  by?: Message["by"];
 }
 
 export interface QueuedMessage extends Draft {
@@ -306,7 +312,7 @@ export interface RunState {
   permissions: PermissionRequest[];
 }
 
-export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort" | "mode" | "pace" | "setup" | "cwd" | "account">;
+export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort" | "mode" | "pace" | "setup" | "cwd" | "account" | "parent">;
 
 /** Everything a client needs to draw its first screen. */
 export interface Snapshot {

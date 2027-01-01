@@ -146,7 +146,7 @@ export const useApp = create<AppState>()(() => ({
   opening: null,
   screen: "home",
   totalMemory: 0,
-  fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null, account: null },
+  fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null, account: null, parent: null },
   drafts: {},
   queues: {},
   runs: {},
@@ -181,7 +181,7 @@ const omit = <T>(record: Record<string, T>, key: string) => {
 };
 const has = (chats: ConversationMeta[], id: string) => chats.some((c) => c.id === id);
 const newestFirst = (chats: ConversationMeta[]) => [...chats].sort((a, b) => b.updatedAt - a.updatedAt);
-const pickOptions = ({ provider, model, effort, mode, pace, setup, cwd, account }: ChatOptions): ChatOptions => ({ provider, model, effort, mode, pace, setup, cwd, account });
+const pickOptions = ({ provider, model, effort, mode, pace, setup, cwd, account, parent }: ChatOptions): ChatOptions => ({ provider, model, effort, mode, pace, setup, cwd, account, parent });
 
 export const activeChat = (s: AppState) => (s.activeId ? s.open[s.activeId] : undefined);
 export const chatOptions = (s: AppState): ChatOptions => activeChat(s) ?? s.fresh;
@@ -243,7 +243,7 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
     unread: { ...old.unread, ...Object.fromEntries(finished.map((run) => [run, true])) },
     problem: null,
     ready: true,
-    ...(!old.ready && { fresh: pickOptions({ ...settings, setup: null, cwd: settings.defaultCwd, account: null }) }),
+    ...(!old.ready && { fresh: pickOptions({ ...settings, setup: null, cwd: settings.defaultCwd, account: null, parent: null }) }),
   });
   for (const chat of chats) if (runs[chat.id] || chat.id === activeId) fetchQuietly(chat.id);
   api.morningReports().then(
@@ -321,12 +321,18 @@ export function installUpdate() {
 // Chats
 
 export function newChat(cwd = get().settings.defaultCwd ?? projectFolder(chatOptions(get()).cwd)) {
-  set({ opening: null, activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd, account: null }), artifactId: null, helperId: null });
+  set({ opening: null, activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd, account: null, parent: null }), artifactId: null, helperId: null });
   loadCatalog();
 }
 
 export function goHome() {
   set({ opening: null, activeId: null, screen: "home", artifactId: null, helperId: null });
+}
+
+/** A chat that works beside this one, in the same way. It starts with its first message. */
+export function newLane(main: ConversationMeta) {
+  startFresh({ ...pickOptions(main), setup: main.setup && { ...main.setup, goal: "" }, parent: main.id });
+  set({ opening: null, activeId: null, artifactId: null, helperId: null });
 }
 
 /** Starts a chat from the setup screen: straight away if there is something to say. */
@@ -342,10 +348,15 @@ export function startFresh(options?: ChatOptions) {
   loadCatalog();
 }
 
+/** Has the messages of a chat at hand without opening it. */
+export function readChat(id: string) {
+  if (!get().open[id]) fetchQuietly(id);
+}
+
 /** Chats that were not opened yet are read first, so their settings can show what is in them. */
 export function openSessionSettings(id: string) {
   set({ sessionSettings: id });
-  if (!get().open[id]) fetchQuietly(id);
+  readChat(id);
 }
 
 /** Leaves the settings for the place in the chat where a file is shown. */

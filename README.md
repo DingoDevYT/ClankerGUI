@@ -34,6 +34,7 @@ This is an early version. The phone app has not been tried on many phones yet.
 - The cloud sessions of every account, right in the sidebar: read them, write to them and follow them as they work, without changing accounts. Name, pin and archive them too.
 - Model and effort are chosen for each chat.
 - Many chats at once, grouped by project. Every helper Claude sends out stays in view.
+- Lanes: chats that work beside a main chat, at the same time. Ask Claude to spin some up, or start one yourself. They stand below their main chat with what each is doing, and can report back to it.
 - Permission requests you can answer on the PC or the phone, and a permission level for each chat.
 - A setup screen for new chats, which you can skip: the kind of job, skills and tools, and how hard to work. Save your choices as loadouts.
 - Processor and memory limits for what Claude runs, enforced by Windows.

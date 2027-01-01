@@ -7,7 +7,7 @@ Changing the app itself means building your own copy: see "Build it yourself" an
 - [Looks](#looks): [colours](#change-the-colours), [a built-in style](#add-a-built-in-style), [a layout choice](#add-a-layout-choice-for-styles), [a font](#add-a-font), [a place for add-ons](#add-a-place-for-add-ons)
 - [Clank](#clank): [a form](#add-a-form), [a colour](#add-a-colour), [what he turns into](#change-what-he-turns-into-for-a-tool)
 - [Parts of the window](#parts-of-the-window): [a settings tab](#add-a-tab-to-settings), [a side panel tab](#add-a-tab-to-the-side-panel), [a shortcut](#add-a-shortcut), [a menu item](#add-something-to-a-chats-menu)
-- [Behaviour](#behaviour): [a setting](#add-a-setting), [something a chat remembers](#add-something-each-chat-remembers), [a command](#add-a-command), [an event](#add-an-event), [a kind of job](#add-a-kind-of-job), [what Claude is told](#change-what-claude-is-told)
+- [Behaviour](#behaviour): [a setting](#add-a-setting), [something a chat remembers](#add-something-each-chat-remembers), [a command](#add-a-command), [an event](#add-an-event), [a kind of job](#add-a-kind-of-job), [a tool for Claude](#give-claude-a-tool-of-the-apps-own), [what Claude is told](#change-what-claude-is-told)
 - [Another provider](#another-provider)
 
 ## Looks
@@ -115,6 +115,15 @@ The first question on the setup screen. Three places:
 1. `Job` in `src-tauri/src/setup.rs`, and in `brief` there what Claude is told for it.
 2. `ChatSetup["job"]` in `src/lib/types.ts`.
 3. `JOBS` in `src/lib/setup.ts`: its name, Clank's form and colour, the permissions it starts with, and the skills and tools it switches on.
+
+### Give Claude a tool of the app's own
+
+For something only the app can do, such as starting a lane:
+
+1. What it is called and takes, in `tools` in `src-tauri/src/hub/lanes.rs`, and what it does, in `use_tool` there. Claude reads the text it returns. An `Err` tells Claude what went wrong.
+2. How it shows in the chat: `LANE_TOOLS` in `src/lib/tools.ts`.
+
+Chats use these without asking, so a tool must never do more than the chat itself may. Answer at once, because Claude waits for it.
 
 ### Change what Claude is told
 

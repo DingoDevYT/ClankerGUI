@@ -120,6 +120,13 @@ pub fn message_text(message: &Value) -> String {
     texts.filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n")
 }
 
+/// What a reply ends with, after the steps it took.
+pub fn last_words(message: &Value) -> String {
+    let parts = message["parts"].as_array().into_iter().flatten();
+    let last = parts.rev().find(|part| part["type"] == "text" && part["parentId"].is_null());
+    last.and_then(|part| part["text"].as_str()).unwrap_or_default().trim().into()
+}
+
 pub fn has_attachment(message: &Value, path: &str) -> bool {
     message["attachments"].as_array().is_some_and(|a| a.iter().any(|p| p == path))
 }

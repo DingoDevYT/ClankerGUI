@@ -20,6 +20,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{allowance::Share, setup::ChatSetup, store::Settings};
 
+/// What a provider calls the tools the app itself has for a chat.
+pub const OWN_TOOLS: &str = "clankergui";
+
 pub type EventSink = Arc<dyn Fn(ProviderEvent) + Send + Sync>;
 
 /// Reports a turn the host did not start, with the chat's id and what was sent, if anything.
@@ -37,12 +40,16 @@ pub type RemoteLinks = Arc<dyn Fn(&str, Option<String>) + Send + Sync>;
 /// Reports what goes on in a chat beside its replies, each time that changes.
 pub type BackgroundSink = Arc<dyn Fn(&str, Background) + Send + Sync>;
 
+/// Answers what a chat says to the app's own tools, in the Model Context Protocol.
+pub type OwnTools = Arc<dyn Fn(&str, &Value) -> Value + Send + Sync>;
+
 /// How a provider tells the host about what it did not ask for.
 pub struct Outside {
     pub turn: OutsideTurns,
     pub resume: ResumeTurns,
     pub link: RemoteLinks,
     pub background: BackgroundSink,
+    pub tools: OwnTools,
 }
 
 /// What goes on in a chat whether or not a reply is being written.
@@ -175,6 +182,8 @@ pub struct CloudChat {
     pub branch: Option<String>,
     /// Its page in the provider's own app.
     pub link: String,
+    /// The chat that started it to work beside it.
+    pub parent: Option<String>,
 }
 
 pub enum CloudChange<'a> {

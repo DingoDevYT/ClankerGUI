@@ -170,5 +170,5 @@ export function honestNote({ edit, run, publish }: Can) {
 export function toOptions({ cwd, pace, model, effort, setup }: Choices, { provider }: Settings, catalog?: Catalog): ChatOptions {
   const known = new Set(catalog?.commands.map((c) => c.id));
   const skills = catalog ? setup.skills.filter((id) => known.has(id)) : setup.skills;
-  return { provider, model, effort, mode: "manual", pace, cwd, account: null, setup: { ...setup, goal: setup.goal.trim(), note: setup.note.trim(), skills } };
+  return { provider, model, effort, mode: "manual", pace, cwd, account: null, parent: null, setup: { ...setup, goal: setup.goal.trim(), note: setup.note.trim(), skills } };
 }

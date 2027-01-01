@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert } from "lucide-react";
 import { chatTint, duration, findHelpers, type Helper, helperLook } from "../lib/crew";
 import { openHelper, useApp } from "../lib/store";
-import { describeTool } from "../lib/tools";
-import type { Conversation, Part, ToolPart } from "../lib/types";
+import type { Conversation, Part } from "../lib/types";
 import { tintColor } from "../mascot/engine";
 import { Activity } from "./Activity";
-import { Counts } from "./Diff";
 import { Elapsed } from "./Elapsed";
+import { LaneCards } from "./Lanes";
 import { Mascot } from "./Mascot";
 import { Markdown } from "./Markdown";
-import { Icon } from "./ui";
+import { StepLine } from "./StepLine";
 
 /** Keeps a log at its newest line unless the reader has scrolled up. */
 function useFollow(content: unknown) {
@@ -28,23 +26,13 @@ function useFollow(content: unknown) {
 
 const RECENT = 4;
 
-function StepLine({ step, cwd }: { step: ToolPart; cwd: string | null }) {
-  const look = describeTool(step.name, step.input, cwd);
-  const busy = step.output === undefined;
-  return (
-    <li className={`flex items-center gap-2 ${busy ? "text-fg" : "text-muted"}`}>
-      <Icon of={step.isError ? CircleAlert : look.icon} size={14} className={step.isError ? "text-danger" : busy ? "project-name" : ""} />
-      <span className="shrink-0">{busy ? look.doing : look.did}</span>
-      <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{look.target.split("\n")[0]}</span>
-      {step.change && <Counts change={step.change} />}
-    </li>
-  );
-}
-
 /** Every helper at a glance, each with its latest steps. */
-function Everyone({ helpers, cwd }: { helpers: Helper[]; cwd: string | null }) {
+function Everyone({ helpers, chat, lanes }: { helpers: Helper[]; chat: Conversation; lanes: boolean }) {
+  const { cwd } = chat;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-3 pb-3">
+      <LaneCards chat={chat} />
+      {lanes && helpers.length > 0 && <h2 className="px-1 pt-2.5 font-semibold text-muted">Helpers</h2>}
       {helpers.map((h) => {
         const look = helperLook(h, cwd);
         const said = h.report || h.parts.findLast((p) => p.type === "text");
@@ -142,11 +130,13 @@ export function HelpersPanel({ chat }: { chat: Conversation }) {
   }, [chat.messages, wanted]);
   const tint = chatTint(chat);
   const helpers = useMemo(() => (reply ? findHelpers(reply.parts, tint) : []), [reply, tint]);
+  const lanes = useApp((s) => s.chats.some((c) => c.parent === chat.id));
+  if (!reply && lanes) return <Everyone helpers={helpers} chat={chat} lanes />;
   if (!reply) {
     return (
       <div className="m-auto flex max-w-64 flex-col items-center gap-3 px-4 pb-16 text-center text-muted">
         <Mascot form="crate" size={84} />
-        When Claude sends helpers out, everything they read, run and say shows up here as it happens.
+        When Claude sends helpers out, everything they read, run and say shows up here as it happens. So do the lanes of this chat.
       </div>
     );
   }
@@ -170,7 +160,7 @@ export function HelpersPanel({ chat }: { chat: Conversation }) {
       {helper ? (
         <OneHelper key={helper.id} helper={helper} live={running} cwd={chat.cwd} />
       ) : (
-        <Everyone helpers={helpers} cwd={chat.cwd} />
+        <Everyone helpers={helpers} chat={chat} lanes={lanes} />
       )}
     </>
   );

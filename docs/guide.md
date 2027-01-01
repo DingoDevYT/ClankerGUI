@@ -16,7 +16,20 @@ What there is and where to find it. To get started, see the [README](../README.m
 - While Claude works, another message waits in the queue. **Send now** has Claude drop the step it is on and read it at once. **X** puts it back in the message box, so you can change it.
 - When Claude wants to do something that needs a yes, the question shows above the message box. **Permissions** under the box decides how much each chat asks.
 - Click a picture to see all of them, with the arrow keys to go through them and a button that finds the file in its folder.
-- The side panel (Ctrl+J) shows pages Claude made, what changed in your files, its helpers, and its jobs.
+- The side panel (Ctrl+J) shows pages Claude made, what changed in your files, its helpers and lanes, and its jobs.
+
+## Lanes
+
+A lane is a chat of its own that works beside a main chat, at the same time. Use them to fix small things while the main chat does something long, or to have several jobs done at once.
+
+- **Ask for them**: "spin up a lane that fixes the menu while you do the rest". Claude gives each lane its job and its name. It can also look at its lanes, tell them more and stop them.
+- **Or start one yourself**: **New lane** in the chat's **⋯** menu. Your first message is its job.
+- Lanes stand below their main chat in the list, each with what it is doing, and say **Needs you** when they wait for a yes. **2 lanes** above the message box opens all of them in the side panel, step by step. At the top of a lane is the way back to its main chat.
+- A lane can report back: how it ended then arrives in the main chat as a message, and Claude goes on from there. One you started yourself does not.
+- It starts with the folder, account, model and permissions of its main chat, and never with more permissions. It does not know what was said there.
+- Lanes share the folder. If two could change the same files, ask for a git worktree for one of them.
+- Up to eight lanes of a chat work at once. Each one uses your plan like any other chat. Chats in overnight mode start none, since those would not stop at its limits.
+- Lanes of cloud sessions stand below their main session too.
 
 ## What goes on by itself
 

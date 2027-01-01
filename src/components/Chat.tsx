@@ -28,18 +28,23 @@ function useQuestion() {
 /** A new chat. In styles without a workshop it is Home as well, and then also says who is waiting. */
 function FreshChat({ home }: { home?: boolean }) {
   const clank = useLayout("clank");
+  const question = useQuestion();
+  const placeholder = useLayout("placeholder");
+  /** The chat that the lane being started belongs to. */
+  const main = useApp((s) => s.chats.find((c) => !home && c.id === s.fresh.parent)?.title);
   const asking = useApp(useShallow((s) => (home ? Object.keys(s.runs).filter((id) => s.runs[id].permissions.length) : [])));
   return (
     <div data-part="fresh" className="scroll-area flex flex-1 flex-col px-6 max-md:px-4">
       <div data-part="column" className={`${COLUMN} my-auto pt-4 pb-24`}>
         <div className="mb-6 flex flex-col items-center gap-3">
           {clank !== "off" && <Mascot form="robot" size={112} follow />}
-          <h1 data-part="question" className="text-center text-[2rem] leading-tight font-bold tracking-[-0.02em] max-md:text-[1.75rem]">{useQuestion()}</h1>
+          <h1 data-part="question" className="text-center text-[2rem] leading-tight font-bold tracking-[-0.02em] max-md:text-[1.75rem]">{main ? "What should this lane do?" : question}</h1>
+          {main && <p className="max-w-md text-center text-muted">It works beside “{main}” at the same time, in the same folder and with the same choices. It knows nothing of what was said there.</p>}
         </div>
         <SetupNotice />
         {home && <StyleSlot name="home" />}
         <StyleSlot name="above-message-box" />
-        <Composer placeholder={useLayout("placeholder")} />
+        <Composer placeholder={main ? "Describe the job" : placeholder} />
         {asking.length > 0 && (
           <div className="mt-4 flex flex-col gap-2">
             {asking.map((id) => (

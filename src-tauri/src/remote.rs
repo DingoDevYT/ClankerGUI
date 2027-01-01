@@ -1023,6 +1023,7 @@ mod tests {
             icon: None,
             tint: None,
             account: None,
+            parent: None,
         };
         let messages = vec![
             json!({ "role": "user", "parts": [{ "type": "text", "text": path("secret.txt") }], "attachments": [path("shown.png")] }),

@@ -110,7 +110,7 @@ export function SetupScreen({ cwd, onStart, onSkip, onBack, threads }: Props) {
   const [choices, setChoices] = useState<Choices>({ cwd, pace: settings.pace, model: settings.model, effort: settings.effort, setup: BLANK });
   const { setup } = choices;
   const [account, setAccount] = useState<string | null>(null);
-  const folder = { ...settings, setup: null, cwd: choices.cwd, account };
+  const folder = { ...settings, setup: null, cwd: choices.cwd, account, parent: null };
   const catalog = useApp((s) => catalogFor(s, folder));
   const [basis, setBasis] = useState<Catalog | null>(null);
 

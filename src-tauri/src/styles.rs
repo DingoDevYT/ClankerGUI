@@ -375,8 +375,9 @@ impl Styles {
                     setup: Some(setup),
                     cwd: Some(folder.to_string_lossy().into_owned()),
                     account: None,
+                    parent: None,
                 };
-                hub.send(chat, Draft { text, attachments: vec![] }, Some(options), Client::Desktop)?;
+                hub.send(chat, Draft { text, ..Default::default() }, Some(options), Client::Desktop)?;
                 Ok(Value::Null)
             }
             Action::Page { html } => {

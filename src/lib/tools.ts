@@ -11,6 +11,7 @@ import {
   Pencil,
   Plug,
   Search,
+  Split,
   Terminal,
   Zap,
 } from "lucide-react";
@@ -29,6 +30,16 @@ export interface ToolLook {
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const GAME_TOOLS = /roblox|blender|unity|unreal|godot/i;
+
+/** The app's own tools; see src-tauri/src/hub/lanes.rs. */
+const OWN_TOOLS = "mcp__clankergui__";
+const LANE_TOOLS: Record<string, [doing: string, did: string]> = {
+  start_lane: ["Starting lane", "Started lane"],
+  list_lanes: ["Looking at the lanes", "Looked at the lanes"],
+  read_lane: ["Reading lane", "Read lane"],
+  message_lane: ["Telling lane", "Told lane"],
+  stop_lane: ["Stopping lane", "Stopped lane"],
+};
 
 export function relativePath(path: string, cwd: string | null) {
   const root = cwd && `${cwd.replace(/[\\/]+$/, "")}\\`.toLowerCase();
@@ -75,6 +86,10 @@ export function describeTool(name: string, input: ToolInput | null, cwd: string 
       return { icon: ListChecks, form: "gear", doing: "Updating the plan", did: "Updated the plan", target: "" };
     case "ExitPlanMode":
       return { icon: ListChecks, form: "star", doing: "Sharing a plan", did: "Shared a plan", target: "" };
+  }
+  if (name.startsWith(OWN_TOOLS)) {
+    const [doing, did] = LANE_TOOLS[name.slice(OWN_TOOLS.length)] ?? ["Using", "Used"];
+    return { icon: Split, form: "rocket", doing, did, target: get("title") || get("lane") };
   }
   const [, server, tool] = name.match(/^mcp__(.+?)__(.+)$/) ?? [];
   const label = (s: string) => (s === "claude-in-chrome" ? "Chrome" : s.replace(/_/g, " "));

@@ -1,6 +1,7 @@
 import { ChevronLeft, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
 import { type MouseEvent as Tap, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Chat } from "./components/Chat";
+import { MainChat } from "./components/Lanes";
 import { LinkBanner } from "./components/LinkBanner";
 import { Mascot } from "./components/Mascot";
 import { OvernightBar } from "./components/OvernightBar";
@@ -210,6 +211,7 @@ export default function App() {
           {phone && !home && <IconButton icon={ChevronLeft} label="Home" onClick={goHome} />}
           {(phone || !sidebar) && <IconButton icon={PanelLeft} label="Show sidebar (Ctrl+B)" onClick={toggleSidebar} />}
           {modelInHeader && <ModelPicker header />}
+          <MainChat />
           <span data-part="title" className="pointer-events-none min-w-0 flex-1 truncate pl-2 font-semibold">{title}</span>
           <StyleSlot name="header" />
           {activeId && <IconButton icon={SlidersHorizontal} label="Session settings" onClick={() => openSessionSettings(activeId)} />}

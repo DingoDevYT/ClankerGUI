@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use super::{
-    claude_extensions::{self, CHROME}, claude_past::clean, Background, BackgroundJob, BackgroundSink, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, Outside, PermissionReply,
+    claude_extensions::{self, CHROME}, claude_past::clean, Background, BackgroundJob, BackgroundSink, Catalog, Choice, Decision, EventSink, FileChange, HistoryMessage, Hunk, Model, Note, OWN_TOOLS, Outside, OwnTools, PermissionReply,
     Picked, Provider, ProviderEvent, ProviderInfo, ProviderStatus, RemoteLinks, Resume, Schedule, SentFile, Turn, TurnControl,
     TurnRequest, TurnSummary,
 };
@@ -50,6 +50,8 @@ const CONNECTORS_DELAY: Duration = Duration::from_secs(1);
 const BYPASS: &str = "bypassPermissions";
 /// How long a message sent in between may take to be read once Claude has nothing else to do.
 const HEARD_LIMIT: Duration = Duration::from_secs(10);
+/// Once this long without a word, a chat that was found again has said all it had to say from before.
+const CAUGHT_UP: Duration = Duration::from_millis(500);
 /// Goes along with such a message, because Claude takes a step that was cut off for one that was refused.
 const CUT_IN: &str = "<system-reminder>\nThe user sent this while you were working, which cut off the step you were on. That was \
     not a refusal. Take in what they say, then carry on with what you were doing, and run that step again if you still \
@@ -81,6 +83,9 @@ struct Launch {
     instructions: String,
     /// What the chat may and may not do, as command line options.
     rules: Vec<String>,
+    /// It has the app's own tools, which versions before 0.10 did not give out.
+    #[serde(default)]
+    own_tools: bool,
 }
 
 /// What the app has to know to go on with a chat it finds still running.
@@ -126,6 +131,10 @@ struct Session {
     scheduling: HashMap<String, Value>,
     /// The mode to go back to if Claude refuses the one it was just given.
     mode_before: String,
+    /// Answers the app's own tools.
+    tools: OwnTools,
+    /// For a chat that was found again: what it said to them that may have been answered before, by request.
+    unanswered: Option<HashMap<String, Value>>,
 }
 
 impl Drop for Session {
@@ -252,6 +261,8 @@ async fn start(launch: Launch, extra: &[&str]) -> Result<Session, String> {
         beside: Arc::new(|_, _| {}),
         spent: Some(0.0),
         scheduling: HashMap::new(),
+        tools: Arc::new(|_, _| Value::Null),
+        unanswered: None,
     })
 }
 
@@ -286,6 +297,9 @@ async fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resum
     let effort = launch.effort.clone();
     let instructions = argument_file(&launch.instructions, "md")
         .map_err(|e| format!("Could not pass on your house rules: {e}"))?;
+    let own_tools = json!({ "mcpServers": { OWN_TOOLS: { "type": "sdk", "name": OWN_TOOLS } } });
+    let own_tools = launch.own_tools.then(|| argument_file(&own_tools.to_string(), "json").ok()).flatten();
+    let allowed = format!("mcp__{OWN_TOOLS}");
     let mut args = vec![
         "--include-partial-messages",
         "--forward-subagent-text",
@@ -301,6 +315,9 @@ async fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resum
         &instructions,
     ];
     args.extend(rules.iter().map(String::as_str));
+    if let Some(file) = &own_tools {
+        args.extend(["--mcp-config", file, "--allowedTools", &allowed]);
+    }
     if model != "default" {
         args.extend(["--model", &model]);
     }
@@ -433,6 +450,10 @@ impl Session {
                     self.shared = false;
                 }
             }
+            ("control_request", _) if message["request"]["subtype"] == "mcp_message" => match &mut self.unanswered {
+                Some(calls) => _ = calls.insert(message["request_id"].as_str().unwrap_or_default().into(), message.clone()),
+                None => self.serve(message),
+            },
             ("control_response", _) if self.shared && answer["request_id"] == REMOTE => {
                 self.link = Some(match answer["response"]["session_url"].as_str() {
                     Some(url) => {
@@ -444,6 +465,13 @@ impl Session {
             }
             _ => {}
         }
+    }
+
+    /// Answers something that was said to the app's own tools.
+    fn serve(&self, message: &Value) {
+        let answer = (self.tools)(&self.id, &message["request"]["message"]);
+        let id = message["request_id"].as_str().unwrap_or_default();
+        let _ = self.kept.say(control_response("success", id, "response", json!({ "mcp_response": answer })).to_string());
     }
 
     /// Holds a turn that began without us until it is clear what was said to start it.
@@ -965,7 +993,9 @@ impl Sessions {
         let old = &session.launch;
         let effort_dropped = old.effort != launch.effort && launch.effort == "default";
         let moved = old.exe != launch.exe || old.cwd != launch.cwd || old.sign_in != launch.sign_in;
-        let start_changed = moved || old.rules != launch.rules;
+        // One from before the app had tools of its own goes without them for as long as something runs in it.
+        let lacks_tools = old.own_tools != launch.own_tools && session.background.is_empty();
+        let start_changed = moved || lacks_tools || old.rules != launch.rules;
         if start_changed || effort_dropped || !session.is_alive() {
             return None;
         }
@@ -973,7 +1003,7 @@ impl Sessions {
         session.follow(&Picked { model, effort, mode }).await.ok()?;
         session.kept.limit(launch.limits);
         pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.kept);
-        session.launch = launch.clone();
+        session.launch = Launch { own_tools: session.launch.own_tools, ..launch.clone() };
         Some(session)
     }
 
@@ -984,6 +1014,7 @@ impl Sessions {
         if let Some(outside) = self.outside.get() {
             session.links = outside.link.clone();
             session.beside = outside.background.clone();
+            session.tools = outside.tools.clone();
         }
         if resume.is_some() && !schedules.is_empty() {
             session.background.schedules = schedules.to_vec();
@@ -1214,6 +1245,10 @@ async fn drive(
                     }
                     continue;
                 }
+                _ = sleep(CAUGHT_UP), if session.unanswered.is_some() => {
+                    session.unanswered.take().into_iter().flatten().for_each(|(_, call)| session.serve(&call));
+                    continue;
+                }
                 _ = sleep_until(settle_at.unwrap_or_else(Instant::now)), if settle_at.is_some() => {
                     return Ok(Ended { summary: summary(false, output_tokens, cost), reusable: false });
                 }
@@ -1245,6 +1280,9 @@ async fn drive(
                 "control_response" => {
                     let id = said["response"]["request_id"].as_str().unwrap_or_default();
                     translator.pending.remove(id);
+                    if let Some(calls) = &mut session.unanswered {
+                        calls.remove(id);
+                    }
                     events(ProviderEvent::PermissionClosed { id: id.into() });
                 }
                 "control_request" if said["request"]["subtype"] == "interrupt" => {
@@ -1314,7 +1352,8 @@ async fn drive(
                 reusable: helpers == 0 && unheard.is_empty(),
             });
         }
-        if message["type"] == "control_request" && message["request"]["subtype"] != "can_use_tool" {
+        let asked = message["request"]["subtype"].as_str().unwrap_or_default();
+        if message["type"] == "control_request" && !["can_use_tool", "mcp_message"].contains(&asked) {
             let id = message["request_id"].as_str().unwrap_or_default();
             session.send(control_response("error", id, "error", json!("Not supported"))).await?;
         }
@@ -1351,6 +1390,7 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
             more_tools(&claude_extensions::servers(), setup.and_then(|setup| setup.tools.as_ref())),
         ]
         .concat(),
+        own_tools: true,
     })
 }
 
@@ -1451,6 +1491,7 @@ impl Provider for ClaudeCliProvider {
             own_cpu: None,
             instructions: String::new(),
             rules: vec![],
+            own_tools: false,
         };
         let from_app = claude_extensions::servers();
         let more = more_tools(&from_app, None);
@@ -1585,6 +1626,8 @@ impl Provider for ClaudeCliProvider {
                 spent,
                 scheduling: HashMap::new(),
                 mode_before,
+                tools: outside.tools.clone(),
+                unanswered: turn.is_some().then(HashMap::new),
             };
             let Some(turn) = turn else {
                 sessions.keep(session).await;

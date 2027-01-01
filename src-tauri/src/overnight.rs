@@ -818,7 +818,7 @@ impl Host for Arc<Hub> {
     }
 
     fn say(&self, chat: &str, text: &str) -> Result<(), String> {
-        self.send(chat.into(), Draft { text: text.into(), attachments: vec![] }, None, Client::Host)
+        self.send(chat.into(), Draft { text: text.into(), ..Default::default() }, None, Client::Host)
     }
 
     fn note(&self, chat: &str, text: &str) {
@@ -1533,7 +1533,7 @@ mod tests {
         let file = env::temp_dir().join("overnight-hub-test.json");
         let _ = fs::remove_file(&file);
         let mut engine = Engine::load(Arc::new(hub.clone()), file.clone(), NIGHT);
-        let hello = Draft { text: "hello".into(), attachments: vec![] };
+        let hello = Draft { text: "hello".into(), ..Default::default() };
         hub.send("c".into(), hello, Some(options()), Client::Desktop).unwrap();
 
         let (mut now, mut ended, mut phases) = (NIGHT, 0, vec![]);
