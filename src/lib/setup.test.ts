@@ -6,7 +6,7 @@ import type { Catalog, ChatSetup, ConversationMeta, Settings } from "./types.ts"
 const choice = (id: string, description = "") => ({ id, name: id, description });
 const catalog: Catalog = {
   models: [],
-  commands: ["clear", "short", "sot-video", "impeccable:impeccable", "x:humanizer", "dataviz"].map((id) => choice(id, id === "dataviz" ? "Draws charts" : "")),
+  commands: ["clear", "short", "stop-motion-video", "impeccable:impeccable", "x:humanizer", "dataviz"].map((id) => choice(id, id === "dataviz" ? "Draws charts" : "")),
   tools: ["Unity", "Blender", "Vercel"].map((id) => choice(id)),
 };
 const blank: Choices = { cwd: "C:\\game", pace: "balanced", model: "default", effort: "default", setup: BLANK };
@@ -15,7 +15,7 @@ const set = (patch: Partial<ChatSetup>, base = blank): Choices => ({ ...base, se
 test("each job brings its own starting choices", () => {
   const game = pickJob(blank, "game", catalog).setup;
   assert.deepEqual([game.tools, game.skills, game.can], [["Unity", "Blender"], [], { edit: "yes", run: "ask", web: "yes", publish: "no" }]);
-  assert.deepEqual(pickJob(blank, "video", catalog).setup.skills, ["short", "sot-video"]);
+  assert.deepEqual(pickJob(blank, "video", catalog).setup.skills, ["short", "stop-motion-video"]);
   assert.deepEqual(pickJob(blank, "app", catalog).setup.skills, ["impeccable:impeccable"]);
   assert.equal(pickJob(blank, "research", catalog).setup.can.edit, "ask");
   // Without the tools or skills on this PC, nothing is narrowed or named.
@@ -27,7 +27,7 @@ test("each job brings its own starting choices", () => {
 test("changing the job keeps what you chose yourself", () => {
   const picked = set({ can: { ...BLANK.can, publish: "yes" } }, pickJob(blank, "game", catalog));
   const video = pickJob(picked, "video", catalog).setup;
-  assert.deepEqual([video.tools, video.skills, video.can.publish], [null, ["short", "sot-video"], "yes"]);
+  assert.deepEqual([video.tools, video.skills, video.can.publish], [null, ["short", "stop-motion-video"], "yes"]);
   assert.deepEqual(pickJob(pickJob(blank, "game", catalog), null, catalog), blank);
   // The list of skills and tools can arrive after the job was picked.
   const early = pickJob(blank, "game");
@@ -66,8 +66,8 @@ test("loadouts forget the goal and replace their namesake", () => {
 
 test("skills are found by name first, then by what they do, latest used on top", () => {
   const ids = (query: string, recent: string[] = []) => findSkills(catalog.commands, recent, query).map((c) => c.id);
-  assert.deepEqual(ids("s"), ["short", "sot-video", "dataviz"]);
-  assert.deepEqual(ids("s", ["sot-video"]), ["sot-video", "short", "dataviz"]);
+  assert.deepEqual(ids("s"), ["short", "stop-motion-video", "dataviz"]);
+  assert.deepEqual(ids("s", ["stop-motion-video"]), ["stop-motion-video", "short", "dataviz"]);
   assert.deepEqual(ids("charts"), ["dataviz"]);
   assert.equal(ids("", ["dataviz"])[0], "dataviz");
   assert.deepEqual(ids("nothing"), []);
@@ -76,7 +76,7 @@ test("skills are found by name first, then by what they do, latest used on top",
 
 test("the screen shows what is on, a few ideas, and how many more there are", () => {
   const { chips, more } = suggest(pickJob(blank, "game", catalog).setup, catalog, ["short"]);
-  assert.deepEqual(chips.map((c) => [c.id, c.on]), [["Unity", true], ["Blender", true], ["Vercel", false], ["short", false], ["sot-video", false]]);
+  assert.deepEqual(chips.map((c) => [c.id, c.on]), [["Unity", true], ["Blender", true], ["Vercel", false], ["short", false], ["stop-motion-video", false]]);
   assert.equal(more, 3);
   assert.deepEqual(suggest(BLANK, undefined, []), { chips: [], more: 0 });
 });

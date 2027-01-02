@@ -1,0 +1,30 @@
+# Installs the newest release from its public link on a fresh Windows, and looks whether it opens.
+name: Install
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  one-click:
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install, open and remove it
+        shell: powershell
+        run: ./scripts/check-install.ps1 -Out install-check
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ matrix.windows }}
+          path: install-check

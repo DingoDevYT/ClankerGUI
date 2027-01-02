@@ -22,18 +22,18 @@ interface JobInfo {
   form: FormName;
   tint: number;
   can: Can;
-  /** Switched on when the PC has them, by the last part of their name. */
-  skills?: string[];
+  /** Switched on when the PC has them; skills go by the last part of their name. */
+  skills?: RegExp;
   tools?: RegExp;
 }
 
 export const JOBS: JobInfo[] = [
   { id: "fix", name: "Fix a bug", form: "magnifier", tint: 6, can: USUAL },
   { id: "game", name: "Game dev", form: "gamepad", tint: 1, can: USUAL, tools: /blender|roblox|unity|unreal|godot/i },
-  { id: "app", name: "Build an app", form: "terminal", tint: 5, can: USUAL, skills: ["impeccable"] },
-  { id: "write", name: "Write", form: "pencil", tint: 0, can: USUAL, skills: ["humanizer"] },
-  { id: "research", name: "Research", form: "submarine", tint: 3, can: { ...USUAL, edit: "ask" }, skills: ["deep-research"] },
-  { id: "video", name: "Video", form: "camera", tint: 4, can: USUAL, skills: ["sot-video", "short"] },
+  { id: "app", name: "Build an app", form: "terminal", tint: 5, can: USUAL, skills: /^impeccable$/ },
+  { id: "write", name: "Write", form: "pencil", tint: 0, can: USUAL, skills: /^humanizer$/ },
+  { id: "research", name: "Research", form: "submarine", tint: 3, can: { ...USUAL, edit: "ask" }, skills: /^deep-research$/ },
+  { id: "video", name: "Video", form: "camera", tint: 4, can: USUAL, skills: /video|^shorts?$/i },
 ];
 
 /** What Clank looks like in a chat that has nothing to do: as picked for it, or else as its job. */
@@ -61,10 +61,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 function start(job: Job | null, catalog?: Catalog): Pick<ChatSetup, "skills" | "tools" | "can"> {
   const info = JOBS.find((j) => j.id === job);
-  const wanted = info?.skills ?? [];
   const tools = info?.tools ? (catalog?.tools.map((t) => t.id).filter((id) => info.tools!.test(id)) ?? []) : [];
   return {
-    skills: listSkills(catalog).map((c) => c.id).filter((id) => wanted.includes(shortName(id))),
+    skills: listSkills(catalog).map((c) => c.id).filter((id) => info?.skills?.test(shortName(id))),
     tools: tools.length ? tools : null,
     can: info?.can ?? ASK,
   };

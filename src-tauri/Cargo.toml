@@ -3,6 +3,7 @@ name = "clankergui"
 version = "0.1.0"
 description = "A lightweight desktop GUI for coding agents"
 edition = "2024"
+license = "MIT"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
