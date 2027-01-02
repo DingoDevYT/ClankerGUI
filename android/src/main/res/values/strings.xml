@@ -64,6 +64,7 @@ Version %2$s. New ones come by themselves.</string>
     <string name="sending">Sending your answer</string>
     <string name="see_chat">Open the chat to see it.</string>
     <string name="see_rest">Open the chat to see the rest.</string>
+    <string name="to_answer">Tap to answer.</string>
     <string name="chat_ended">A chat has stopped working</string>
     <string name="finished">Finished</string>
     <string name="failed">Something went wrong</string>

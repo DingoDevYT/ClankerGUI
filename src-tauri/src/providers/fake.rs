@@ -15,7 +15,7 @@ use super::{
 use crate::store::Settings;
 
 /// Repeats the prompt, for tests. Words in the prompt make it do more: "ask" waits for
-/// permission and repeats why it was refused, "wait" repeats notes until one says "enough" or it is stopped, "edit" changes
+/// permission and repeats why it was refused or what was answered, "wait" repeats notes until one says "enough" or it is stopped, "edit" changes
 /// a file and "fail" fails.
 pub struct FakeProvider;
 
@@ -75,7 +75,7 @@ impl Provider for FakeProvider {
                 _ = control.cancel.cancelled() => return stopped,
                 Some(reply) = control.replies.recv() => {
                     events(ProviderEvent::PermissionClosed { id: reply.request_id });
-                    let text = reply.message.unwrap_or_default();
+                    let text = reply.message.unwrap_or_else(|| reply.answers.into_values().collect());
                     events(ProviderEvent::TextDelta { text, parent_id: None });
                 }
             }

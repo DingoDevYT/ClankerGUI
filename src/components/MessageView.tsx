@@ -2,6 +2,7 @@ import { Bot, ChevronRight, CircleAlert } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { duration, findHelpers, type Helper } from "../lib/crew";
 import { shareText } from "../lib/overnight";
+import { answersIn, QUESTIONS } from "../lib/questions";
 import { openHelper } from "../lib/store";
 import type { Media, Message, Part, ToolPart } from "../lib/types";
 import { Activity } from "./Activity";
@@ -10,6 +11,7 @@ import { Files } from "./Files";
 import { FromChat } from "./Lanes";
 import { Markdown } from "./Markdown";
 import { Gallery } from "./Media";
+import { Answers } from "./QuestionCard";
 import { SetupLine } from "./SetupLine";
 import { Icon } from "./ui";
 
@@ -61,6 +63,9 @@ function CrewRow({ helpers }: { helpers: Helper[] }) {
 }
 
 const isHelper = (part: Part) => part.type === "tool" && !!part.helper;
+const isAnswered = (part: Part): part is ToolPart => part.type === "tool" && part.name === QUESTIONS && answersIn(part.input).length > 0;
+/** Shown by itself, and not among the steps. */
+const standsOut = (part: Part) => part.type === "text" || isHelper(part) || isAnswered(part);
 
 function AssistantMessage({ message, live, cwd, media }: Props) {
   // The row below counts them and shows no colours.
@@ -76,6 +81,9 @@ function AssistantMessage({ message, live, cwd, media }: Props) {
       const streaming = live && i === parts.length - 1;
       blocks.push(<Markdown key={i} text={part.text} className={streaming ? "streaming" : ""} />);
       i++;
+    } else if (isAnswered(part)) {
+      blocks.push(<Answers key={i} part={part} />);
+      i++;
     } else if (isHelper(part)) {
       const start = i;
       while (i < parts.length && isHelper(parts[i])) i++;
@@ -84,7 +92,7 @@ function AssistantMessage({ message, live, cwd, media }: Props) {
     } else {
       const group: Part[] = [];
       const start = i;
-      while (i < parts.length && parts[i].type !== "text" && !isHelper(parts[i])) group.push(parts[i++]);
+      while (i < parts.length && !standsOut(parts[i])) group.push(parts[i++]);
       blocks.push(<Activity key={start} parts={group} nested={nested} live={live && i === parts.length} cwd={cwd} />);
     }
     const handed = parts.slice(first, i).flatMap((p) => (p.type === "tool" ? (p.files ?? []) : []));

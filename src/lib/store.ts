@@ -5,6 +5,7 @@ import { accountOf } from "./accounts.ts";
 import { api, saveMedia } from "./api.ts";
 import { applyEvents, projectFolder } from "./conversation.ts";
 import { picturesToFetch } from "./files.ts";
+import { needs } from "./questions.ts";
 import { applyTheme } from "./theme.ts";
 import { type Link, transport } from "./transport.ts";
 import type {
@@ -626,8 +627,9 @@ export function stop() {
   if (activeId) api.stopMessage(activeId).catch(report);
 }
 
-export function answerPermission(chatId: string, request: PermissionRequest, decision: Decision, message: string | null = null) {
-  api.answerPermission(chatId, request.id, decision, message).catch(report);
+/** `answers` has what was answered to each of Claude's questions, by the question. */
+export function answerPermission(chatId: string, request: PermissionRequest, decision: Decision, message: string | null = null, answers: Record<string, string> = {}) {
+  api.answerPermission(chatId, request.id, decision, message, answers).catch(report);
 }
 
 // Receiving events
@@ -699,9 +701,8 @@ function receiveTurn(event: TurnEvent) {
     return { chats, open: chat && !fetching ? { ...open, [id]: advance(chat, event) } : open, ...trackRun(s, id, event) };
   });
   if (event.type === "turnEnded" || (event.type === "turnEvents" && event.events.some((e) => e.type === "toolResult"))) loadMediaSoon(id);
-  if (event.type === "turnEvents" && event.events.some((e) => e.type === "permissionRequest")) {
-    alertUser(id, "Needs your permission");
-  }
+  const asked = event.type === "turnEvents" && event.events.find((e) => e.type === "permissionRequest");
+  if (asked) alertUser(id, needs(asked.tool));
   if (event.type === "turnEnded" && !event.reply.summary?.stopped) {
     const body = event.reply.error ? "Something went wrong" : "Finished";
     // A queued message starts right after this, and then the chat has not finished yet.

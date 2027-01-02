@@ -48,8 +48,9 @@ const NUDGE: &str = "I'm still asleep. If anything useful is left from tonight's
     If nothing is, say so and end with a line containing only OVERNIGHT FINISHED.";
 const CARRY_ON: &str = "I'm still asleep. Your last reply was cut off, so check what state things are in and carry on \
     from there. When nothing useful is left, end with a line containing only OVERNIGHT FINISHED.";
-const ASLEEP: &str = "I'm asleep, so nobody can approve this. Find another way that needs no permission, or leave \
-    this part, note it for the morning and carry on with the rest.";
+const ASLEEP: &str = "I'm asleep, so nobody can answer this. If it is a question, take the option you would recommend \
+    and note it. If it needs permission, find another way that needs none, or leave this part, note it for the morning \
+    and carry on with the rest.";
 const ES_CONTINUOUS: u32 = 0x8000_0000;
 const ES_SYSTEM_REQUIRED: u32 = 1;
 
@@ -830,7 +831,7 @@ impl Host for Arc<Hub> {
     }
 
     fn decline(&self, chat: &str, request: &str, message: &str) {
-        self.answer(chat, request.into(), Decision::Deny, Some(message.into()));
+        self.answer(chat, request.into(), Decision::Deny, Some(message.into()), BTreeMap::new());
     }
 
     fn set_pace(&self, chat: &str, pace: &str) {

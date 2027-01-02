@@ -5,6 +5,7 @@ import { type FormName, forms } from "../mascot/forms";
 import { tintColor } from "../mascot/engine";
 import { chatLook, currentParts, findHelpers, tintOf } from "../lib/crew";
 import { mainWindow } from "../lib/overnight";
+import { QUESTIONS } from "../lib/questions";
 import { answerPermission, currentUsage, newChat, openChat, readUsage, useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import { useStyles } from "../styles/runtime";
@@ -125,26 +126,27 @@ export function NeedsYou({ id }: { id: string }) {
   const tint = useApp((s) => tintOf(s, id));
   if (!chat || !request) return null;
   const plan = request.tool === "ExitPlanMode";
+  const asks = request.tool === QUESTIONS;
   const { target } = describeTool(request.tool, request.input, chat.cwd);
   return (
     <section aria-label={`${chat.title} needs you`} data-part="needs-you" className="rounded-3xl bg-accent p-3 text-accent-ink">
       <div className="flex items-center gap-3 px-1 pb-3">
-        <Mascot form="padlock" size={58} tint={tint} />
+        <Mascot form={asks ? "bell" : "padlock"} size={58} tint={tint} />
         <div className="min-w-0">
           <h2 className="truncate text-base font-bold">{chat.title}</h2>
           <p className="line-clamp-2 wrap-anywhere">
-            {WANTS[request.tool] ?? "wants to use"} {!plan && <code className="font-mono text-[0.8125rem]">{target.split("\n")[0]}</code>}
+            {asks ? target : WANTS[request.tool] ?? "wants to use"} {!plan && !asks && <code className="font-mono text-[0.8125rem]">{target.split("\n")[0]}</code>}
           </p>
         </div>
       </div>
       <div className="flex gap-2 font-bold">
-        {!plan && trusted && (
+        {!plan && !asks && trusted && (
           <button type="button" onClick={() => answerPermission(id, request, "allow")} className="h-12 flex-1 rounded-2xl bg-accent-ink text-accent hover:brightness-125">
             Allow once
           </button>
         )}
         <button type="button" onClick={() => openChat(id)} className="h-12 flex-1 rounded-2xl bg-accent-ink/14 hover:bg-accent-ink/20">
-          Look first
+          {asks ? "Answer" : "Look first"}
         </button>
       </div>
     </section>

@@ -11,7 +11,7 @@ import { Home, NeedsYou, useGreeting } from "./Home";
 import { Mascot } from "./Mascot";
 import { MessageView } from "./MessageView";
 import { Perch } from "./Perch";
-import { PermissionCard } from "./PermissionCard";
+import { RequestCard } from "./PermissionCard";
 import { SetupNotice } from "./SetupNotice";
 import { SetupScreen } from "./SetupScreen";
 import { Shield, StyleSlot } from "./StyleSlot";
@@ -135,7 +135,7 @@ function Thread({ chat }: { chat: Conversation }) {
               <StyleSlot name="above-message-box" />
               {run?.permissions[0] ? (
                 <Shield>
-                  <PermissionCard key={run.permissions[0].id} chat={chat} request={run.permissions[0]} />
+                  <RequestCard key={run.permissions[0].id} chat={chat} request={run.permissions[0]} />
                 </Shield>
               ) : (
                 <Perch chat={chat} />

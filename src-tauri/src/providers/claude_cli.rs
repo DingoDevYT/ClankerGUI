@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
     io, mem,
@@ -48,6 +48,7 @@ const OPENING_LIMIT: Duration = Duration::from_secs(8);
 /// Connectors from claude.ai join the list of tool servers a moment after the start.
 const CONNECTORS_DELAY: Duration = Duration::from_secs(1);
 const BYPASS: &str = "bypassPermissions";
+const AUTO: &str = "auto";
 /// How long a message sent in between may take to be read once Claude has nothing else to do.
 const HEARD_LIMIT: Duration = Duration::from_secs(10);
 /// Once this long without a word, a chat that was found again has said all it had to say from before.
@@ -56,6 +57,8 @@ const CAUGHT_UP: Duration = Duration::from_millis(500);
 const CUT_IN: &str = "<system-reminder>\nThe user sent this while you were working, which cut off the step you were on. That was \
     not a refusal. Take in what they say, then carry on with what you were doing, and run that step again if you still \
     need it, unless they ask for something else instead.\n</system-reminder>";
+/// Goes back when a question was waved through without an answer.
+const NO_ANSWER: &str = "No preference. Decide yourself, and say what you chose.";
 const MAX_OUTPUT: usize = 20_000;
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Models an older Claude Code runs by their full name, but does not list because they came later.
@@ -906,16 +909,25 @@ impl Translator {
             .into_iter()
             .flatten()
             .filter(|block| block["type"] == "tool_result")
-            .map(|block| ProviderEvent::ToolResult {
-                id: block["tool_use_id"].as_str().unwrap_or_default().into(),
-                output: clip(content_text(&block["content"])),
-                is_error: block["is_error"] == true,
-                change: file_change(&message["tool_use_result"]),
-                media: match block["tool_use_id"].as_str() {
-                    Some(id) if self.reads.contains(id) => vec![],
-                    _ => pictures(&block["content"]),
-                },
-                files: sent_files(&message["tool_use_result"]),
+            .flat_map(|block| {
+                let id = block["tool_use_id"].as_str().unwrap_or_default();
+                let result = &message["tool_use_result"];
+                // The questions come back with their answers, which then show in their place.
+                let answered = (result["questions"].is_array() && result["answers"].is_object()).then(|| ProviderEvent::ToolCall {
+                    id: id.into(),
+                    name: setup::QUESTIONS.into(),
+                    parent_id: message["parent_tool_use_id"].as_str().map(String::from),
+                    input: Some(result.clone()),
+                });
+                let result = ProviderEvent::ToolResult {
+                    id: id.into(),
+                    output: clip(content_text(&block["content"])),
+                    is_error: block["is_error"] == true,
+                    change: file_change(result),
+                    media: if self.reads.contains(id) { vec![] } else { pictures(&block["content"]) },
+                    files: sent_files(result),
+                };
+                answered.into_iter().chain([result])
             })
             .collect()
     }
@@ -944,13 +956,20 @@ impl Translator {
         vec![event]
     }
 
-    /// What still waits for a yes once nothing has to be asked any more. A plan is a question of its own.
-    fn waived(&self) -> Vec<String> {
-        self.pending.iter().filter(|(_, pending)| pending.tool != "ExitPlanMode").map(|(id, _)| id.clone()).collect()
+    /// Says yes to all that waits for it, once nothing has to be asked any more. A plan and a question are
+    /// more than that, and stay.
+    fn waive(&mut self) -> Vec<Value> {
+        let own = ["ExitPlanMode", setup::QUESTIONS];
+        let waived: Vec<String> = self.pending.iter().filter(|(_, pending)| !own.contains(&pending.tool.as_str())).map(|(id, _)| id.clone()).collect();
+        let allow = |request_id| PermissionReply { request_id, decision: Decision::Allow, message: None, answers: BTreeMap::new() };
+        waived.into_iter().filter_map(|id| self.permission_response(&allow(id))).collect()
     }
 
     fn permission_response(&mut self, reply: &PermissionReply) -> Option<Value> {
-        let pending = self.pending.remove(&reply.request_id)?;
+        let mut pending = self.pending.remove(&reply.request_id)?;
+        if pending.tool == setup::QUESTIONS {
+            answer(&mut pending.input, &reply.answers);
+        }
         let response = match reply.decision {
             Decision::Deny => json!({
                 "behavior": "deny",
@@ -977,6 +996,16 @@ impl Translator {
     }
 }
 
+/// Claude gets its own questions back, with what was answered to each.
+fn answer(input: &mut Value, answers: &BTreeMap<String, String>) {
+    let asked = input["questions"].as_array().into_iter().flatten().filter_map(|question| question["question"].as_str());
+    let given: Map<String, Value> = asked.filter_map(|asked| Some((asked.into(), json!(answers.get(asked)?)))).collect();
+    if given.is_empty() {
+        input["response"] = json!(NO_ANSWER);
+    }
+    input["answers"] = Value::Object(given);
+}
+
 fn control_response(subtype: &str, request_id: &str, key: &str, value: Value) -> Value {
     json!({
         "type": "control_response",
@@ -995,7 +1024,9 @@ impl Sessions {
         let moved = old.exe != launch.exe || old.cwd != launch.cwd || old.sign_in != launch.sign_in;
         // One from before the app had tools of its own goes without them for as long as something runs in it.
         let lacks_tools = old.own_tools != launch.own_tools && session.background.is_empty();
-        let start_changed = moved || lacks_tools || old.rules != launch.rules;
+        // The same goes for one from before Claude could ask questions.
+        let rules = if session.background.is_empty() { old.rules.clone() } else { setup::with_questions(&old.rules) };
+        let start_changed = moved || lacks_tools || rules != launch.rules;
         if start_changed || effort_dropped || !session.is_alive() {
             return None;
         }
@@ -1003,7 +1034,9 @@ impl Sessions {
         session.follow(&Picked { model, effort, mode }).await.ok()?;
         session.kept.limit(launch.limits);
         pace::track(conversation_id, &launch.pace, launch.own_cpu, &session.kept);
-        session.launch = Launch { own_tools: session.launch.own_tools, ..launch.clone() };
+        // What it was started with stays as it is, so that the next message can still tell.
+        let Launch { own_tools, rules, .. } = session.launch.clone();
+        session.launch = Launch { own_tools, rules, ..launch.clone() };
         Some(session)
     }
 
@@ -1200,6 +1233,9 @@ async fn drive(
     let mut settle_at: Option<Instant> = None;
     // Whether what this turn is about has yet to be read. Until then Claude may be busy with something else.
     let mut unread = false;
+    // Helpers sent out in auto mode can only hand in their report in auto mode. So when the owner wants
+    // nothing asked any more, Claude is told once they are back, and until then whatever it asks gets a yes.
+    let mut bypass_later = false;
     // Claude counts for as long as its process runs.
     let spent_before = session.spent;
     let mut cost = None;
@@ -1234,14 +1270,15 @@ async fn drive(
                     session.send(message).await?;
                     continue;
                 }
-                Some(picked) = control.changes.recv() => {
+                Some(mut picked) = control.changes.recv() => {
+                    let waived = if picked.mode == BYPASS { translator.waive() } else { vec![] };
+                    bypass_later = picked.mode == BYPASS && session.launch.mode == AUTO && !translator.helpers.is_empty();
+                    if bypass_later {
+                        picked.mode = AUTO.into();
+                    }
                     session.follow(&picked).await?;
-                    let waived = if picked.mode == BYPASS { translator.waived() } else { vec![] };
-                    for request_id in waived {
-                        let reply = PermissionReply { request_id, decision: Decision::Allow, message: None };
-                        if let Some(response) = translator.permission_response(&reply) {
-                            session.send(response).await?;
-                        }
+                    for response in waived {
+                        session.send(response).await?;
                     }
                     continue;
                 }
@@ -1357,11 +1394,28 @@ async fn drive(
             let id = message["request_id"].as_str().unwrap_or_default();
             session.send(control_response("error", id, "error", json!("Not supported"))).await?;
         }
-        for event in translator.translate(&message) {
+        let mut news = translator.translate(&message);
+        if bypass_later {
+            let waived = translator.waive();
+            news.retain(|event| match event {
+                ProviderEvent::PermissionRequest { .. } => waived.is_empty(),
+                ProviderEvent::ModeChanged { .. } => false,
+                _ => true,
+            });
+            for response in waived {
+                session.send(response).await?;
+            }
+        }
+        for event in news {
             if let ProviderEvent::ModeChanged { mode } = &event {
                 session.launch.mode = mode.clone();
             }
             events(event);
+        }
+        if bypass_later && translator.helpers.is_empty() {
+            bypass_later = false;
+            let Launch { model, effort, .. } = session.launch.clone();
+            session.follow(&Picked { model, effort, mode: BYPASS.into() }).await?;
         }
     }
 }
@@ -1857,12 +1911,38 @@ Rules
         let events = translator.translate(&request);
         assert!(matches!(&events[0], ProviderEvent::PermissionRequest { always_label: Some(l), .. }
             if l == "Always allow Bash(npm test) in this chat"));
-        let reply = PermissionReply { request_id: "r1".into(), decision: Decision::Always, message: None };
+        let reply = PermissionReply { request_id: "r1".into(), decision: Decision::Always, message: None, answers: BTreeMap::new() };
         let response = translator.permission_response(&reply).unwrap();
         let inner = &response["response"]["response"];
         assert_eq!(inner["updatedInput"]["command"], "npm test");
         assert_eq!(inner["updatedPermissions"][0]["destination"], "session");
         assert!(translator.permission_response(&reply).is_none());
+    }
+
+    #[test]
+    fn questions_go_back_with_what_was_answered() {
+        let questions = json!([{ "question": "Which boat?", "options": [{ "label": "Red" }] }, { "question": "How big?", "options": [] }]);
+        let answered = |decision, answers: &[(&str, &str)], message: Option<&str>| {
+            let mut translator = Translator::default();
+            translator.translate(&json!({ "type": "control_request", "request_id": "q", "request": {
+                "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": { "questions": questions } } }));
+            // Nobody has to say yes any more, but somebody still has to answer.
+            assert!(translator.waive().is_empty());
+            let answers = answers.iter().map(|(question, answer)| (question.to_string(), answer.to_string())).collect();
+            let reply = PermissionReply { request_id: "q".into(), decision, message: message.map(String::from), answers };
+            translator.permission_response(&reply).unwrap()["response"]["response"].clone()
+        };
+        let some = answered(Decision::Allow, &[("How big?", "Small, but fast"), ("Was this asked?", "No")], None);
+        assert_eq!(some["updatedInput"], json!({ "questions": questions, "answers": { "How big?": "Small, but fast" } }));
+        let none = answered(Decision::Allow, &[], None);
+        assert_eq!(none["updatedInput"], json!({ "questions": questions, "answers": {}, "response": NO_ANSWER }));
+        assert_eq!(answered(Decision::Deny, &[], Some("I'm asleep")), json!({ "behavior": "deny", "message": "I'm asleep" }));
+
+        let result = json!({ "questions": questions, "answers": { "Which boat?": "Red" } });
+        let message = json!({ "type": "user", "tool_use_result": result, "message": { "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "The user answered" }] } });
+        let events = run(&[message]);
+        assert!(matches!(&events[0], ProviderEvent::ToolCall { id, input: Some(input), .. } if id == "t" && *input == result));
+        assert!(matches!(&events[1], ProviderEvent::ToolResult { id, is_error: false, .. } if id == "t"));
     }
 
     #[test]

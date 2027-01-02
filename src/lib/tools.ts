@@ -8,6 +8,7 @@ import {
   Globe,
   ListChecks,
   type LucideIcon,
+  MessageCircleQuestion,
   Pencil,
   Plug,
   Search,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import type { FormName } from "../mascot/forms";
 import { fileName } from "./conversation";
+import { QUESTIONS, questionsIn } from "./questions";
 import type { ToolInput } from "./types";
 
 export interface ToolLook {
@@ -76,6 +78,8 @@ export function describeTool(name: string, input: ToolInput | null, cwd: string 
       const files = Array.isArray(input?.files) ? input.files.map((file) => fileName(text(file))) : [];
       return { icon: FileDown, form: "crate", doing: "Sending you", did: "Sent you", target: files.join(", ") };
     }
+    case QUESTIONS:
+      return { icon: MessageCircleQuestion, form: "bell", doing: "Asking you", did: "Asked you", target: questionsIn(input)[0]?.question ?? "" };
     case "WrapUp":
       return { icon: ListChecks, form: "mug", doing: "Wrapping up", did: "Wrapped up", target: "" };
     case "ToolSearch":

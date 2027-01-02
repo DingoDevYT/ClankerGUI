@@ -1,7 +1,7 @@
 mod lanes;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
     future::Future,
     iter, mem,
@@ -1364,12 +1364,14 @@ impl Hub {
         }
     }
 
-    /// `message` tells Claude why, or what to do instead, when the decision is to deny.
-    pub fn answer(&self, id: &str, request_id: String, decision: Decision, message: Option<String>) {
-        let message = message.filter(|m| decision == Decision::Deny && !m.trim().is_empty());
-        let message = message.map(|m| m.chars().take(MAX_REASON).collect());
+    /// `message` tells Claude why, or what to do instead, when the decision is to deny. `answers` has
+    /// what was answered to each of its questions, by the question.
+    pub fn answer(&self, id: &str, request_id: String, decision: Decision, message: Option<String>, answers: BTreeMap<String, String>) {
+        let clip = |text: String| text.chars().take(MAX_REASON).collect();
+        let message = message.filter(|m| decision == Decision::Deny && !m.trim().is_empty()).map(clip);
+        let answers = answers.into_iter().map(|(question, answer)| (question, clip(answer))).collect();
         if let Some(run) = self.state.lock().unwrap().runs.get(id) {
-            let _ = run.replies.send(PermissionReply { request_id, decision, message });
+            let _ = run.replies.send(PermissionReply { request_id, decision, message, answers });
         }
     }
 
@@ -1938,7 +1940,7 @@ pub mod tests {
 
         // A chat fetched now holds every batch up to its seq, and later batches complete it.
         let fetched = hub.conversation("c").unwrap();
-        hub.answer("c", "p".into(), Decision::Allow, None);
+        hub.answer("c", "p".into(), Decision::Allow, None, BTreeMap::new());
         for _ in 0..3 {
             seen.extend(until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await);
         }
@@ -1982,7 +1984,7 @@ pub mod tests {
             queue("from the app", &[], Client::Host);
             match cut_by {
                 "stopping" => hub.stop("c"),
-                _ => hub.answer("c", "p".into(), Decision::Allow, None),
+                _ => hub.answer("c", "p".into(), Decision::Allow, None, BTreeMap::new()),
             }
             let seen = until(&mut events, |e| matches!(e, ServerEvent::Queue { items, .. } if items.is_empty())).await;
             let returned = seen.into_iter().filter_map(|event| match event {
@@ -2026,7 +2028,7 @@ pub mod tests {
             let mut events = hub.listen();
             say(&hub, "ask", Client::Desktop);
             until(&mut events, asks).await;
-            hub.answer("c", "p".into(), decision, message);
+            hub.answer("c", "p".into(), decision, message, BTreeMap::new());
             until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
             let reply = message_text(&hub.store.get("c").unwrap().messages[1]);
             assert_eq!(reply, format!("ask{}", heard.unwrap_or_default()));

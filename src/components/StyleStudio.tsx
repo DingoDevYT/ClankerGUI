@@ -8,7 +8,7 @@ import { lookOver } from "../styles/look";
 import { apply, type Look, listOwn, makeLook, useStyle, useStyles } from "../styles/runtime";
 import { MessageView } from "./MessageView";
 import { Perch } from "./Perch";
-import { PermissionCard } from "./PermissionCard";
+import { RequestCard } from "./PermissionCard";
 import { Resizer } from "./Resizer";
 import { Button, Icon, IconButton } from "./ui";
 import { WindowControls } from "./WindowControls";
@@ -210,7 +210,7 @@ export function StyleStudio({ id }: { id: string }) {
           )}
           <div className="shrink-0 px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]">
             {error && <p role="alert" className="px-2 pb-2 text-danger">{error}</p>}
-            {chat && (asking ? <PermissionCard key={asking.id} chat={chat} request={asking} /> : <Perch chat={chat} />)}
+            {chat && (asking ? <RequestCard key={asking.id} chat={chat} request={asking} /> : <Perch chat={chat} />)}
             <div className="flex items-end rounded-3xl bg-surface p-2 shadow-float">
               <textarea
                 rows={1}

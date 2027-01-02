@@ -66,6 +66,9 @@ pub struct Loadout {
     pub setup: ChatSetup,
 }
 
+/// The tool Claude asks the owner something with, and gives answers to choose from.
+pub const QUESTIONS: &str = "AskUserQuestion";
+
 const EDITS: [&str; 3] = ["Edit", "Write", "NotebookEdit"];
 /// Everything inside the chat's folder. As a denial it also covers what shell commands write there.
 const FOLDER: &str = "Edit(./**)";
@@ -109,9 +112,7 @@ pub const CHANGED: &str = "The user changed the settings of this chat. They repl
 /// permissions, wherever they are written down, so the owner's own rules keep their force.
 /// `servers` are all the tool servers Claude would otherwise load.
 pub fn flags(setup: Option<&ChatSetup>, servers: &[String]) -> Vec<String> {
-    // The UI answers yes/no permission requests only, so questions arrive as text.
-    let mut deny = vec!["AskUserQuestion".to_string()];
-    let (mut allow, mut ask, mut settings) = (vec![], vec![], json!({}));
+    let (mut allow, mut ask, mut deny, mut settings) = (vec![], vec![], vec![], json!({}));
     if let Some(ChatSetup { can, tools, .. }) = setup {
         let mut rule = |leave, yes: &[&str], no: &[&str]| match leave {
             Leave::Yes => allow.extend(yes.iter().map(|r| r.to_string())),
@@ -138,13 +139,26 @@ pub fn flags(setup: Option<&ChatSetup>, servers: &[String]) -> Vec<String> {
     if !ask.is_empty() {
         settings["permissions"] = json!({ "ask": ask });
     }
-    let mut flags = [vec!["--disallowedTools".into()], deny].concat();
-    if !allow.is_empty() {
-        flags.push("--allowedTools".into());
-        flags.extend(allow);
+    let mut flags: Vec<String> = vec![];
+    for (option, rules) in [("--disallowedTools", deny), ("--allowedTools", allow)] {
+        if !rules.is_empty() {
+            flags.push(option.into());
+            flags.extend(rules);
+        }
     }
     if settings != json!({}) {
         flags.extend(["--settings".into(), settings.to_string()]);
+    }
+    flags
+}
+
+/// The same options as this version gives. Those before 0.12 could not show Claude's questions, so they
+/// kept it from asking any.
+pub fn with_questions(flags: &[String]) -> Vec<String> {
+    let mut flags: Vec<String> = flags.iter().filter(|flag| *flag != QUESTIONS).cloned().collect();
+    let denied = flags.iter().position(|flag| flag == "--disallowedTools");
+    if let Some(at) = denied && flags.get(at + 1).is_none_or(|next| next.starts_with("--")) {
+        flags.remove(at);
     }
     flags
 }
@@ -222,10 +236,10 @@ mod tests {
     #[test]
     fn each_answer_becomes_its_rules() {
         use Leave::*;
-        assert_eq!(flags(None, &["Blender".into()]), ["--disallowedTools", "AskUserQuestion"]);
+        assert!(flags(None, &["Blender".into()]).is_empty());
 
         let yes = flags(Some(&setup(Yes, Yes, Yes, Yes)), &[]);
-        assert_eq!(after(&yes, "--disallowedTools"), ["AskUserQuestion"]);
+        assert!(after(&yes, "--disallowedTools").is_empty());
         assert_eq!(after(&yes, "--allowedTools"), ["Edit(./**)", "Bash", "PowerShell", "Monitor", "WebFetch", "WebSearch"]);
         assert!(settings(&yes).is_null());
 
@@ -237,8 +251,20 @@ mod tests {
         assert!(after(&no, "--allowedTools").is_empty());
 
         let asks = flags(Some(&setup(Ask, Ask, Ask, Ask)), &[]);
-        assert_eq!(after(&asks, "--disallowedTools"), ["AskUserQuestion"]);
-        assert!(after(&asks, "--allowedTools").is_empty());
+        assert!(asks.iter().all(|flag| flag != "--disallowedTools" && flag != "--allowedTools"));
+    }
+
+    #[test]
+    fn rules_from_before_claude_could_ask_count_as_the_same() {
+        let list = |flags: &[&str]| -> Vec<String> { flags.iter().map(|flag| flag.to_string()).collect() };
+        for (old, new) in [
+            (&["--disallowedTools", "AskUserQuestion", "--add-dir", "x"][..], &["--add-dir", "x"][..]),
+            (&["--disallowedTools", "AskUserQuestion"], &[]),
+            (&["--disallowedTools", "AskUserQuestion", "Bash", "--add-dir", "x"], &["--disallowedTools", "Bash", "--add-dir", "x"]),
+            (&["--add-dir", "x"], &["--add-dir", "x"]),
+        ] {
+            assert_eq!(with_questions(&list(old)), list(new));
+        }
     }
 
     #[test]
@@ -249,7 +275,7 @@ mod tests {
         assert!(push(after(&no, "--disallowedTools")) && after(&no, "--allowedTools").contains(&"Bash".into()));
 
         let ask = flags(Some(&setup(Ask, Yes, Ask, Ask)), &[]);
-        assert_eq!(after(&ask, "--disallowedTools"), ["AskUserQuestion"]);
+        assert!(after(&ask, "--disallowedTools").is_empty());
         assert!(push(serde_json::from_value(settings(&ask)["permissions"]["ask"].clone()).unwrap()));
 
         // A claude.cmd launcher goes through cmd.exe, which takes 8191 characters.

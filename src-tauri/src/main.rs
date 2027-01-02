@@ -20,7 +20,7 @@ mod styles;
 mod util;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Component, Path, PathBuf},
     sync::Arc,
@@ -162,8 +162,9 @@ fn answer_permission(
     request_id: String,
     decision: Decision,
     message: Option<String>,
+    answers: Option<BTreeMap<String, String>>,
 ) {
-    hub.answer(&conversation_id, request_id, decision, message);
+    hub.answer(&conversation_id, request_id, decision, message, answers.unwrap_or_default());
 }
 
 #[tauri::command(async)]

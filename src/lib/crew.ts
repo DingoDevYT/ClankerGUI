@@ -1,5 +1,6 @@
 import { TINT_COUNT, tintColor } from "../mascot/engine";
 import type { FormName } from "../mascot/forms";
+import { needs, QUESTIONS } from "./questions";
 import { restingForm } from "./setup";
 import type { useApp } from "./store";
 import { describeTool, statusLine, thinkingLook } from "./tools";
@@ -99,7 +100,8 @@ export function chatLook(s: AppState, id: string): Look {
   const last = chat?.messages.at(-1);
   if (cloud === "asking" && !run) return { form: "padlock", text: "Needs your answer on claude.ai" };
   if (cloud === "working" && !run) return { form: "gear", text: "Working in the cloud" };
-  if (run?.permissions.length) return { form: "padlock", text: "Needs your permission" };
+  const asks = run?.permissions[0]?.tool;
+  if (asks) return { form: asks === QUESTIONS ? "bell" : "padlock", text: needs(asks) };
   if (run && last) return replyLook(currentParts(chat.messages, run), run.status, chat.cwd);
   if (run) return { form: "gear", text: "Working" };
   if (last?.error) return { form: "heap", text: s.unread[id] ? "Something went wrong" : "" };

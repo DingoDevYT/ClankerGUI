@@ -18,6 +18,7 @@
 
 **Stay in charge**
 - Say yes or no to what Claude wants to do, on the PC or on your phone. Each chat has its own level of permission.
+- When Claude has a question, pick an answer, write your own, or let Claude decide.
 - **Send now** has Claude drop the step it is on and read your message at once.
 - Limits on the processor and memory Claude may use, which Windows enforces.
 - How much of your plan is used is always in view, and about how much each reply took.

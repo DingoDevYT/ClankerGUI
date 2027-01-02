@@ -423,7 +423,10 @@ impl Steps {
         let result = json!({ "message": entry["message"], "tool_use_result": entry["toolUseResult"] });
         let mut events = vec![];
         for mut event in self.translator.tool_results(&result) {
-            let ProviderEvent::ToolResult { id, output, is_error, media, .. } = &mut event else { continue };
+            let ProviderEvent::ToolResult { id, output, is_error, media, .. } = &mut event else {
+                events.push(event);
+                continue;
+            };
             *output = shorter(output);
             // There can be thousands of screenshots, and the transcript already holds them.
             media.clear();

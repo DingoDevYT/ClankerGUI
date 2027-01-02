@@ -9,7 +9,7 @@ use super::{By, Client, Draft, Hub, State};
 use crate::{
     conversation::{last_words, message_text, title},
     providers::OWN_TOOLS,
-    setup::{ChatSetup, usual},
+    setup::{ChatSetup, QUESTIONS, usual},
     store::{Conversation, ConversationMeta},
     util::{now_ms, uuid},
 };
@@ -262,6 +262,7 @@ impl Hub {
             let minutes = (now_ms() - run.state.started_at) / 60_000;
             return match asks.as_slice() {
                 [] => format!("has been at work for {minutes} min"),
+                [QUESTIONS, ..] => "waits for the user to answer a question".into(),
                 asks => format!("waits for the user, who has to allow {}", asks.join(", ")),
             };
         }
@@ -351,10 +352,10 @@ mod tests {
         assert!(call(&hub, "c", "read_lane", json!({ "lane": "Fix the HUD" })).unwrap().contains("It was told last:\nask about the HUD"));
 
         // What it asks is answered by the user, and its last words wake the main chat.
-        hub.answer(&meta.id, "p".into(), Decision::Allow, None);
+        hub.answer(&meta.id, "p".into(), Decision::Allow, None, Default::default());
         until(&mut events, |event| matches!(event, ServerEvent::TurnEvents { id, events, .. }
             if id == "c" && events.iter().any(|event| matches!(event, ProviderEvent::PermissionRequest { .. })))).await;
-        hub.answer("c", "p".into(), Decision::Allow, None);
+        hub.answer("c", "p".into(), Decision::Allow, None, Default::default());
         until(&mut events, ended("c")).await;
         let said = texts(&hub, "c");
         assert_eq!(said[2], "The lane “Fix the HUD” is done.\n\nask about the HUD");

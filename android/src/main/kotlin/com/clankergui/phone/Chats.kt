@@ -3,7 +3,7 @@ package com.clankergui.phone
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A chat waiting for a yes or no. [whole] is false if [detail] leaves something out. */
+/** A chat waiting for an answer. [whole] is false if [detail] leaves something out, [open] is true if a yes or no is not enough. */
 data class Ask(
     val chat: String,
     val id: String,
@@ -11,6 +11,7 @@ data class Ask(
     val question: String,
     val detail: String,
     val whole: Boolean,
+    val open: Boolean = false,
     val answered: Boolean = false,
 )
 
@@ -53,12 +54,13 @@ fun ask(chat: String, title: String, cwd: String?, request: JSONObject): Ask {
         "WebFetch" -> "Open this page?" to input.text("url").orEmpty()
         // The request does not hold the plan, only the chat does.
         "ExitPlanMode" -> "Go ahead with this plan?" to ""
+        "AskUserQuestion" -> "Claude has a question" to input.optJSONArray("questions")?.objects().orEmpty().mapNotNull { it.text("question") }.joinToString("\n")
         else -> "Use this tool?" to tool.removePrefix("mcp__").replace("__", ": ").replace('_', ' ') + "\n" + input.toString(1).replace("\\/", "/")
     }
     val shown = plain(detail)
     val whole = shown.isNotBlank() && shown.lines().sumOf { it.length / LINE + 1 } <= LINES
     val short = if (whole) shown else shown.lines().take(LINES).joinToString("\n").take(LINES * LINE)
-    return Ask(chat, request.getString("id"), title, question, short, whole)
+    return Ask(chat, request.getString("id"), title, question, short, whole, open = tool == "AskUserQuestion")
 }
 
 /** What the PC's events mean for alerts. The shapes are in src/lib/types.ts. */

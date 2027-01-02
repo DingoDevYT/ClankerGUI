@@ -85,6 +85,7 @@ Claude Code's own transcripts stay where it keeps them.
 | `src/components/Chat.tsx`, `src/components/MessageView.tsx`, `src/components/Activity.tsx` | A chat, its messages, and what Claude did between them |
 | `src/components/Composer.tsx`, `src/components/Pickers.tsx` | The message box, the queue, and the choices for a chat |
 | `src/components/PermissionCard.tsx` | A question that needs a yes or no |
+| `src/components/QuestionCard.tsx`, `src/lib/questions.ts` | Claude's own questions, with answers to choose from, and what was answered |
 | `src/components/Perch.tsx`, `src/components/Conveyor.tsx`, `src/components/HelpersPanel.tsx` | Clank and what helpers are doing |
 | `src/components/Lanes.tsx`, `src/lib/lanes.ts` | Lanes: below their main chat in the list, in the side panel, and the messages they send |
 | `src/components/SidePanel.tsx`, `src/components/Jobs.tsx` | The side panel and its tabs |

@@ -16,6 +16,7 @@ What there is and where to find it. To get started, see [how to install it](inst
 - Type **/** for commands and skills.
 - While Claude works, another message waits in the queue. **Send now** has Claude drop the step it is on and read it at once. **X** puts it back in the message box, so you can change it.
 - When Claude wants to do something that needs a yes, the question shows above the message box. **Permissions** under the box decides how much each chat asks.
+- When Claude wants to know something from you, its questions show there too, one at a time, with answers to choose from. Pick one, write your own, or do both. **You decide** leaves it to Claude. What you answered stays in the chat. To be asked more often, say so: "ask me questions first".
 - Click a picture to see all of them, with the arrow keys to go through them and a button that finds the file in its folder.
 - The side panel (Ctrl+J) shows pages Claude made, what changed in your files, its helpers and lanes, and its jobs.
 

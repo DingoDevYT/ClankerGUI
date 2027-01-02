@@ -22,7 +22,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `send_now` | `conversationId, itemId` | nothing; the running reply drops its current step and reads the queued message at once | yes |
 | `stop_message` | `conversationId` | nothing | yes |
 | `stop_job` | `conversationId, jobId` | nothing; ends one job in the background, and a `background` event follows | yes |
-| `answer_permission` | `conversationId, requestId, decision, message: string or null` | nothing | yes |
+| `answer_permission` | `conversationId, requestId, decision, message: string or null, answers?: Record<question, answer>` | nothing; `answers` is for Claude's own questions, which come as a permission request for the tool `AskUserQuestion` | yes |
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
 | `rename_conversation` | `id, title` | nothing; a chat in the cloud is renamed there too | yes |
 | `archive_conversation` | `id, archived: boolean` | nothing; puts a chat away with its lanes, which ends their work, or brings them back. A chat in the cloud is archived there too | yes |

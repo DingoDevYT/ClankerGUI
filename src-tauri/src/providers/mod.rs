@@ -7,7 +7,7 @@ pub mod fake;
 mod planned;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -258,6 +258,8 @@ pub struct PermissionReply {
     pub decision: Decision,
     /// Told to the model when the decision is Deny.
     pub message: Option<String>,
+    /// What was answered to each question, when the model asked some.
+    pub answers: BTreeMap<String, String>,
 }
 
 /// Something said while a reply is being written.

@@ -116,6 +116,14 @@ class ChatsTest {
     }
 
     @Test
+    fun `a question cannot be answered with a yes`() {
+        val question = ask("AskUserQuestion", """{"questions":[{"question":"Which boat?","options":[{"label":"Red"}]},{"question":"How big?"}]}""")
+        assertEquals(Triple("Claude has a question", "Which boat?\nHow big?", true), Triple(question.question, question.detail, question.open))
+        assertEquals("" to true, ask("AskUserQuestion", "{}").run { detail to open })
+        assertFalse(ask("Bash", """{"command":"dir"}""").open)
+    }
+
+    @Test
     fun `spells out characters that hide or reorder text`() {
         assertEquals("a\\u{202e}b\\u{200b}\\u{8}\\u{d}c\\u{e0041}", plain("a\u202Eb\u200B\u0008\rc\uDB40\uDC41"))
         assertEquals("two\nlines 🤖 é", plain("two\r\nlines 🤖 é"))

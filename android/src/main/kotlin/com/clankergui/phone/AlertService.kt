@@ -159,8 +159,9 @@ class AlertService : Service() {
         if (locked) return public
         val text = when {
             ask.answered -> getString(R.string.sending)
-            ask.whole -> ask.detail
             ask.detail.isBlank() -> getString(R.string.see_chat)
+            ask.open -> ask.detail + "\n" + getString(R.string.to_answer)
+            ask.whole -> ask.detail
             else -> ask.detail + "…\n" + getString(R.string.see_rest)
         }
         val notification = discreet(ASKS, R.string.needs_you, ask.chat, tag)
@@ -169,7 +170,7 @@ class AlertService : Service() {
             .setSubText(ask.title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
-        if (ask.answered) return notification.build()
+        if (ask.answered || ask.open) return notification.build()
         // Nothing is allowed from here unless all of it can be read here.
         if (ask.whole) notification.addAction(allow(ask))
         return notification.addAction(button(R.string.say_no, toSelf(ANSWER, ask.chat, ask.id, "deny")).build()).build()

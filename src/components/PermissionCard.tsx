@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { folderName, projectFolder } from "../lib/conversation";
 import { chatTint, currentParts, findHelpers } from "../lib/crew";
-import { answerPermission , useApp } from "../lib/store";
+import { QUESTIONS, questionsIn } from "../lib/questions";
+import { answerPermission, useApp } from "../lib/store";
 import { describeTool } from "../lib/tools";
 import type { Conversation, Decision, PermissionRequest } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { Mascot } from "./Mascot";
+import { QuestionCard } from "./QuestionCard";
 import { Button } from "./ui";
 
-const QUESTIONS: Record<string, string> = {
+const ASKS: Record<string, string> = {
   Bash: "Run this command?",
   PowerShell: "Run this command?",
   Write: "Write this file?",
@@ -25,7 +27,7 @@ function detail(request: PermissionRequest, cwd: string | null) {
   const { target } = describeTool(tool, input, cwd);
   if (tool === "Write") return `${target}\n\n${text(input.content)}`;
   if (tool === "Edit") return `${target}\n\n− ${text(input.old_string)}\n+ ${text(input.new_string)}`;
-  if (QUESTIONS[tool]) return target;
+  if (ASKS[tool]) return target;
   return Object.keys(input).length ? `${target}\n\n${text(input)}` : target;
 }
 
@@ -34,7 +36,13 @@ interface Props {
   request: PermissionRequest;
 }
 
-export function PermissionCard({ chat, request }: Props) {
+/** Whatever a chat waits for you to answer. */
+export function RequestCard(props: Props) {
+  const questions = props.request.tool === QUESTIONS ? questionsIn(props.request.input) : [];
+  return questions.length ? <QuestionCard {...props} questions={questions} /> : <PermissionCard {...props} />;
+}
+
+function PermissionCard({ chat, request }: Props) {
   const [instead, setInstead] = useState<string | null>(null);
   const answer = (decision: Decision, message?: string) => answerPermission(chat.id, request, decision, message);
   const planning = request.tool === "ExitPlanMode";
@@ -43,7 +51,7 @@ export function PermissionCard({ chat, request }: Props) {
   const call = parts.find((p) => p.type === "tool" && p.id === request.toolId);
   const helper = call?.parentId && findHelpers(parts, chatTint(chat)).find((h) => h.id === call.parentId);
   const plan = planning && (text(call?.type === "tool" ? call.input?.plan : "") || text(request.input.plan));
-  const title = planning ? "Go ahead with this plan?" : (QUESTIONS[request.tool] ?? "Use this tool?");
+  const title = planning ? "Go ahead with this plan?" : (ASKS[request.tool] ?? "Use this tool?");
   return (
     <div role="alertdialog" aria-label={title} className="mt-9 mb-2.5 animate-[appear_180ms_ease-out] rounded-[1.75rem] bg-surface px-4 pb-3 shadow-float">
       <div className="flex justify-center">

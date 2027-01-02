@@ -58,8 +58,8 @@ export const api = {
   stopMessage: (conversationId: string) => call<void>("stop_message", { conversationId }),
   stopJob: (conversationId: string, jobId: string) => call<void>("stop_job", { conversationId, jobId }),
   /** `message` tells Claude what to do instead of a declined action. */
-  answerPermission: (conversationId: string, requestId: string, decision: Decision, message: string | null) =>
-    call<void>("answer_permission", { conversationId, requestId, decision, message }),
+  answerPermission: (conversationId: string, requestId: string, decision: Decision, message: string | null, answers: Record<string, string>) =>
+    call<void>("answer_permission", { conversationId, requestId, decision, message, answers }),
 
   saveSettings: (settings: Settings) => call<void>("save_settings", { settings }),
 

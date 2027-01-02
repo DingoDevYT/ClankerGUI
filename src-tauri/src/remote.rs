@@ -736,7 +736,8 @@ impl Server {
             "stop_message" => Ok(json!(hub.stop(&text("conversationId")?))),
             "answer_permission" => {
                 let (decision, message) = (arg(params, "decision")?, arg(params, "message")?);
-                Ok(json!(hub.answer(&text("conversationId")?, text("requestId")?, decision, message)))
+                let answers = arg::<Option<_>>(params, "answers")?.unwrap_or_default();
+                Ok(json!(hub.answer(&text("conversationId")?, text("requestId")?, decision, message, answers)))
             }
             "set_chat_options" => {
                 Ok(json!(hub.set_options(&text("conversationId")?, arg(params, "options")?, client)?))
@@ -1282,13 +1283,13 @@ mod tests {
             let events = event["events"].as_array().into_iter().flatten();
             if !asked && events.into_iter().any(|e| e["type"] == "permissionRequest") {
                 asked = true;
-                let params = json!({ "conversationId": "c", "requestId": "p", "decision": "allow" });
+                let params = json!({ "conversationId": "c", "requestId": "p", "decision": "allow", "answers": { "Where?": ", sir" } });
                 say(&mut phone, json!({ "id": 2, "method": "answer_permission", "params": params })).await;
             }
         }
         assert_eq!(kinds[0], "turnStarted");
         let chat = call(&mut phone, "get_conversation", json!({ "id": "c" })).await.unwrap();
-        assert_eq!(chat["messages"][1]["parts"][0]["text"], "ask away");
+        assert_eq!(chat["messages"][1]["parts"][0]["text"], "ask away, sir");
         assert!(chat["seq"].as_u64() > Some(0) && chat["title"] == "ask away");
 
         let addon = call(&mut phone, "styles", json!({ "action": { "do": "page", "html": "<i>timer</i>" } })).await.unwrap();
