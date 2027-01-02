@@ -16,6 +16,7 @@ import { SetupNotice } from "./SetupNotice";
 import { Projects } from "./Sidebar";
 import { StyleSlot } from "./StyleSlot";
 import { Icon } from "./ui";
+import { UpdateButton } from "./Updates";
 
 const TRICKS = Object.keys(forms) as FormName[];
 const WANTS: Record<string, string> = { Bash: "wants to run", PowerShell: "wants to run", Write: "wants to write", Edit: "wants to edit", ExitPlanMode: "has a plan for you" };
@@ -181,6 +182,7 @@ export function Home() {
             )}
           </div>
           <SetupNotice />
+          <UpdateButton className="md:hidden" />
           <StyleSlot name="home" />
           {asking.map((id) => (
             <NeedsYou key={id} id={id} />

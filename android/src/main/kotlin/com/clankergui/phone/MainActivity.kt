@@ -74,6 +74,8 @@ class MainActivity : Activity() {
     private var at: Pc? = null
     private var load = Load.NONE
     private var files: ValueCallback<Array<Uri>>? = null
+    /** Whether a newer version of this app is out. Null until somebody has looked. */
+    private var newer: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -169,6 +171,7 @@ class MainActivity : Activity() {
 
     private fun goTo(place: Place) {
         this.place = place
+        newer = null
         pairing = null
         go()
     }
@@ -455,18 +458,46 @@ class MainActivity : Activity() {
         if (app.onScreen) main.postDelayed(retry, RETRY)
     }
 
+    private fun lookForNewer() {
+        newer = false
+        worker.execute {
+            val found = try {
+                Updater(this).isThere()
+            } catch (_: IOException) {
+                false
+            }
+            main.post {
+                newer = found
+                if (found && !isDestroyed && place == Place.PHONE && app.onScreen) go()
+            }
+        }
+    }
+
+    /** Asked for, so it happens on screen. Android closes the app for it. */
+    private fun update() {
+        Toast.makeText(this, R.string.updating, Toast.LENGTH_LONG).show()
+        worker.execute {
+            try {
+                Updater(this).install()
+            } catch (_: IOException) {
+                main.post { if (!isDestroyed) Toast.makeText(this, R.string.update_failed, Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
     @SuppressLint("BatteryLife") // Alerts from a live connection are the very case it is meant for.
     private fun showPhone(paired: Paired) {
         val limited = !getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
         val unlimited = Choice(R.string.unlimited) {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         }
+        if (newer == null) lookForNewer()
         show(
             R.drawable.clank,
             R.string.phone_title,
             getString(R.string.phone, paired.pcs.joinToString(" and ", transform = Pc::address), packageManager.getPackageInfo(packageName, 0).versionName),
             Choice(R.string.done) { goTo(Place.CHATS) },
-            unlimited.takeIf { limited && app.alerts },
+            Choice(R.string.update_app, ::update).takeIf { newer == true } ?: unlimited.takeIf { limited && app.alerts },
             Choice(R.string.other_pc) { goTo(Place.PAIR) },
             alerts = true,
         )

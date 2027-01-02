@@ -277,7 +277,6 @@ export function Projects() {
 }
 
 export function Sidebar() {
-  const remote = useApp((s) => s.remote);
   const empty = useApp((s) => !s.chats.length);
   const side = useLayout("sidebarSide");
   const rail = useLayout("sidebar") === "rail";
@@ -306,7 +305,7 @@ export function Sidebar() {
         {empty && <p className="px-2.5 pt-2 text-xs text-faint">Your chats will show up here, grouped by project folder.</p>}
       </nav>
       <StyleSlot name="sidebar-bottom" />
-      {!remote && <UpdateButton />}
+      <UpdateButton className="px-2 pt-2" />
       <div data-part="sidebar-bottom" className="flex items-center gap-1 p-2">
         <AccountMenu />
         <Usage />

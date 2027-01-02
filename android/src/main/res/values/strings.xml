@@ -72,5 +72,8 @@ Version %2$s. New ones come by themselves.</string>
     <string name="channel_updates">New versions</string>
     <string name="update_ready">A new ClankerGUI is ready</string>
     <string name="update_tap">Tap to install it. Your pairing stays.</string>
+    <string name="update_app">Update this app</string>
+    <string name="updating">Getting the new version. The app closes for it, so open it again after.</string>
+    <string name="update_failed">The new version did not arrive. Check your internet and try again.</string>
     <string name="saving">Saving %1$s to Downloads</string>
 </resources>

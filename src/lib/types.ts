@@ -329,6 +329,8 @@ export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort"
 
 /** Everything a client needs to draw its first screen. */
 export interface Snapshot {
+  /** Of the app on the PC. */
+  version: string;
   /** Identifies this connection, so queued messages can come back to where they were typed. */
   client: string;
   /** True for phones and browsers, which get a smaller set of commands. */

@@ -4,13 +4,18 @@ import { type Handlers, transport } from "./transport.ts";
 import type { ConversationMeta, FetchedConversation, Message, ProviderEvent, RunState, Snapshot } from "./types.ts";
 
 let hashChanged!: () => void;
+let kept = "";
+let reloads = 0;
 Object.assign(globalThis, {
   addEventListener: (name: string, listener: () => void) => name === "hashchange" && (hashChanged = listener),
-  location: { hash: "", pathname: "/" },
+  location: { hash: "", pathname: "/", reload: () => reloads++ },
   history: { replaceState: () => (location.hash = "") },
   matchMedia: () => new EventTarget(),
+  // Looking for updates now and then would keep the tests from ending.
+  setInterval: () => 0,
   dispatchEvent: () => true,
   localStorage: { getItem: () => null, setItem() {} },
+  sessionStorage: { getItem: () => null, removeItem() {}, setItem: (_: string, value: string) => (kept = value) },
   document: { documentElement: { dataset: {} }, hasFocus: () => true },
 });
 
@@ -67,6 +72,7 @@ const reply = (id: string, value = ""): Message => ({
 const chat = (id: string, seq: number, ...messages: Message[]): FetchedConversation => ({ ...meta(id), seq, messages });
 const run: RunState = { startedAt: 1, status: null, permissions: [] };
 const snapshot = (patch: Partial<Snapshot> = {}): Snapshot => ({
+  version: "1",
   client: "me",
   remote: true,
   settings: useApp.getInitialState().settings,
@@ -100,6 +106,7 @@ beforeEach(async () => {
 });
 
 test("an update is offered, and offered again if installing it fails", async () => {
+  server.link("online");
   const looking = store.lookForUpdate();
   await answer("update_check", "0.3.0");
   await looking;
@@ -109,6 +116,20 @@ test("an update is offered, and offered again if installing it fails", async () 
   sent("update_install")[0].reject("no internet");
   await settle();
   assert.deepEqual([get().update.installing, get().problem], [false, "no internet"]);
+});
+
+test("a page on a phone that is older than the app loads the new one, with what was typed", async () => {
+  useApp.setState({ remote: true });
+  await openIdle("a");
+  store.editDraft({ text: "half a thought" });
+  store.installUpdate();
+  server.link("offline");
+  sent("update_install")[0].reject("Lost the connection to your computer.");
+  await settle();
+  assert.deepEqual([get().problem, get().update.installing, reloads], [null, true, 0]);
+  server.snapshot(snapshot({ version: "2", chats: [meta("a")] }));
+  assert.equal(reloads, 1);
+  assert.deepEqual(JSON.parse(kept), { drafts: { a: { text: "half a thought", attachments: [] } }, activeId: "a" });
 });
 
 test("a chat that goes on in another app shows what is new", async () => {

@@ -85,10 +85,10 @@ function General() {
       </div>
       {!remote && <ZoomSetting />}
       <UsageSetting />
-      {!remote && <Updates />}
+      <Updates />
       {inPhoneApp() && (
         <a href="clankergui://phone" className="flex h-12 items-center justify-between rounded-xl bg-surface px-3.5 font-semibold hover:bg-hover">
-          Alerts and pairing on this phone
+          Alerts, pairing and updates on this phone
           <Icon of={ChevronRight} />
         </a>
       )}

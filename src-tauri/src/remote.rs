@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use axum::{
     Json, Router,
     body::{Body, Bytes},
@@ -76,6 +77,15 @@ const APP_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' '
 
 /// Finds a file of the web app, with its content type.
 pub type Assets = Box<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
+
+/// Looks for a newer version of the app and installs it. What is installed is signed, and nobody gets to choose it.
+#[async_trait]
+pub trait Updates: Send + Sync {
+    /// The version that is waiting, or None if this is the newest.
+    async fn check(&self) -> Result<Option<String>, String>;
+    /// Ends the app and opens the new one, so this only comes back if it failed.
+    async fn install(&self) -> Result<(), String>;
+}
 
 /// One of this PC's addresses that a phone could use.
 #[derive(Clone)]
@@ -219,6 +229,7 @@ pub struct Remote {
     hub: Arc<Hub>,
     styles: Arc<Styles>,
     assets: Arc<Assets>,
+    updates: Arc<dyn Updates>,
     addresses: fn() -> Vec<Address>,
     port: u16,
     task: tokio::sync::Mutex<Option<(CancellationToken, JoinHandle<()>)>>,
@@ -240,15 +251,16 @@ fn allows(choice: &RemoteChoice, address: &Address) -> bool {
 }
 
 impl Remote {
-    pub fn new(hub: Arc<Hub>, styles: Arc<Styles>, assets: Assets) -> Arc<Self> {
-        Self::on(hub, styles, assets, addresses, PORT)
+    pub fn new(hub: Arc<Hub>, styles: Arc<Styles>, assets: Assets, updates: Arc<dyn Updates>) -> Arc<Self> {
+        Self::on(hub, styles, assets, updates, addresses, PORT)
     }
 
-    fn on(hub: Arc<Hub>, styles: Arc<Styles>, assets: Assets, addresses: fn() -> Vec<Address>, port: u16) -> Arc<Self> {
+    fn on(hub: Arc<Hub>, styles: Arc<Styles>, assets: Assets, updates: Arc<dyn Updates>, addresses: fn() -> Vec<Address>, port: u16) -> Arc<Self> {
         Arc::new(Self {
             hub,
             styles,
             assets: Arc::new(assets),
+            updates,
             addresses,
             port,
             task: Default::default(),
@@ -387,8 +399,8 @@ impl Remote {
     }
 
     fn server(&self, hosts: Vec<String>, stop: CancellationToken) -> Arc<Server> {
-        let (hub, styles, assets) = (self.hub.clone(), self.styles.clone(), self.assets.clone());
-        Arc::new(Server { hub, styles, assets, hosts, code: self.code.clone(), known: self.known.subscribe(), stop })
+        let (hub, styles, assets, updates) = (self.hub.clone(), self.styles.clone(), self.assets.clone(), self.updates.clone());
+        Arc::new(Server { hub, styles, assets, updates, hosts, code: self.code.clone(), known: self.known.subscribe(), stop })
     }
 
     /// The link leads to the best address, and names the others for a phone that cannot use it.
@@ -418,6 +430,7 @@ struct Server {
     hub: Arc<Hub>,
     styles: Arc<Styles>,
     assets: Arc<Assets>,
+    updates: Arc<dyn Updates>,
     /// What the `Host` header may say, best first.
     hosts: Vec<String>,
     code: Arc<Mutex<Option<Code>>>,
@@ -725,6 +738,8 @@ impl Server {
                 Ok(json!(hub.fetch_files(&text("conversationId")?, &ids, into).await?))
             }
             "file_places" => Ok(json!(hub.store.fetched(&arg::<Vec<String>>(params, "ids")?)?)),
+            "update_check" => Ok(json!(self.updates.check().await?)),
+            "update_install" => Ok(json!(self.updates.install().await?)),
             "look_in_cloud" => Ok(json!(hub.look_in_cloud(FRESH).await)),
             "send_message" => {
                 let SendRequest { conversation_id, draft, options } = arg(params, "request")?;
@@ -812,7 +827,21 @@ mod tests {
 
     fn remote() -> Arc<Remote> {
         let assets: Assets = Box::new(|path| (path == "/").then(|| (b"<p>app</p>".to_vec(), "text/html".into())));
-        Remote::new(hub(), Styles::new(std::env::temp_dir()), assets)
+        Remote::new(hub(), Styles::new(std::env::temp_dir()), assets, Arc::new(Newer))
+    }
+
+    /// A version that waits, and never arrives.
+    struct Newer;
+
+    #[async_trait]
+    impl Updates for Newer {
+        async fn check(&self) -> Result<Option<String>, String> {
+            Ok(Some("9.9.9".into()))
+        }
+
+        async fn install(&self) -> Result<(), String> {
+            Err("No internet.".into())
+        }
     }
 
     async fn serve_here(remote: &Remote) -> Arc<Server> {
@@ -1175,7 +1204,7 @@ mod tests {
         let set = |network, tailscale| *NETWORK.lock().unwrap() = (network, tailscale);
         let hub = hub();
         let port = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-        let remote = Remote::on(hub.clone(), Styles::new(std::env::temp_dir()), Box::new(|_| None), addresses, port);
+        let remote = Remote::on(hub.clone(), Styles::new(std::env::temp_dir()), Box::new(|_| None), Arc::new(Newer), addresses, port);
         remote.apply().await.unwrap();
         assert!(!remote.status().unwrap().enabled && remote.pair().is_err());
         let served = async || {
@@ -1295,6 +1324,9 @@ mod tests {
         let chat = call(&mut phone, "get_conversation", json!({ "id": "c" })).await.unwrap();
         assert_eq!(chat["messages"][1]["parts"][0]["text"], "ask away, sir");
         assert!(chat["seq"].as_u64() > Some(0) && chat["title"] == "ask away");
+
+        assert_eq!(call(&mut phone, "update_check", json!({})).await, Ok(json!("9.9.9")));
+        assert_eq!(call(&mut phone, "update_install", json!({})).await, Err("No internet.".into()));
 
         let addon = call(&mut phone, "styles", json!({ "action": { "do": "page", "html": "<i>timer</i>" } })).await.unwrap();
         let page = http(&server, &format!("GET {}", addon.as_str().unwrap()), &format!("Host: {}\r\n", server.hosts[0]), "").await;

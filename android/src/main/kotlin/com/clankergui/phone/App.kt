@@ -61,6 +61,7 @@ class App : Application() {
     var onScreen = false
         set(value) {
             field = value
+            if (!value) Updates.soon(this)
             refresh()
         }
 

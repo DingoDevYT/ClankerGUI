@@ -51,8 +51,8 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `remote_enable` | `enabled, atHome: boolean or null` | `RemoteStatus`; `atHome` allows the network the PC is on to be used without Tailscale | no |
 | `remote_pair` | | `Pairing` | no |
 | `remote_revoke` | `id` | `RemoteStatus` | no |
-| `update_check` | | the newer version in the repo, or null | no |
-| `update_install` | | nothing; the app closes, updates and opens again | no |
+| `update_check` | | the newer version in the repo, or null | yes |
+| `update_install` | | nothing; the app closes, updates and opens again | yes |
 
 ## Control from anywhere
 
@@ -82,6 +82,8 @@ Claude Code answers for these with its own sign-in, through the control requests
 - The phone app's background service signs in with `{"token", "alerts": true}`. That socket gets the snapshot, chats, queues, the start and end of turns and permission events, and nothing else. It does not count as somewhere to return a draft. While it runs, the page inside the app closes its own socket whenever it is hidden.
 - `#chat=<id>` in the address opens that chat; tapping an alert in the phone app leads there.
 - `GET /media/<id>` serves a picture, video or sound, whole or in ranges. With `?keep` it is saved instead of shown, and can also be any file Claude handed over. Ids are random, and only signed-in phones are told them.
+- The snapshot holds the `version` of the app. A page that was loaded from another one loads itself again, with the chat that is open and what was typed, so a phone is up to date as soon as the PC is.
+- A phone may have the PC look for a new version and install it (`update_check`, `update_install`). It cannot choose what: only the newest release counts, and only if it is signed.
 - `GET /health` answers `{"app": "clankergui"}` without signing in.
 - Pairing codes are 128-bit, single use, last five minutes and die after ten wrong tries. Device tokens are 256-bit; only their SHA-256 is stored. Revoking a device drops its socket at once.
 - The `Host` header must be the served address, and `Origin` must match it, so other web pages cannot reach it.

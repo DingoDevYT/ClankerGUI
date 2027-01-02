@@ -188,6 +188,8 @@ pub struct Snapshot {
     background: HashMap<String, Background>,
     /// How chats in the cloud stood when that was last heard.
     cloud: HashMap<String, CloudChat>,
+    /// Of the app, so that a page from before an update can tell that it is old.
+    version: String,
     /// How much memory the PC has, in bytes.
     total_memory: u64,
 }
@@ -446,6 +448,7 @@ pub struct Hub {
     looked: tokio::sync::Mutex<Option<Instant>>,
     /// Set once, as the app starts.
     pub overnight: OnceLock<Arc<crate::overnight::Overnight>>,
+    version: OnceLock<String>,
 }
 
 impl Hub {
@@ -460,6 +463,7 @@ impl Hub {
             state: Mutex::default(),
             looked: Default::default(),
             overnight: OnceLock::new(),
+            version: OnceLock::new(),
         });
         for provider in hub.registry.all() {
             let [turns, again, links, beside, tools] = [(); 5].map(|_| Arc::downgrade(&hub));
@@ -485,6 +489,7 @@ impl Hub {
     /// Goes on with whatever kept running while the app was closed. Call once, before anyone
     /// connects. After an update, replies that were cut off by it are carried on as well.
     pub async fn pick_up(self: &Arc<Self>, version: &str) {
+        let _ = self.version.set(version.into());
         for (id, mut schedules) in self.store.schedules().unwrap_or_default() {
             schedules.retain(|schedule| !schedule.is_over(now_ms()));
             let asleep = Background { schedules, asleep: true, ..Default::default() };
@@ -552,6 +557,7 @@ impl Hub {
             remote_links: state.remote_links.clone(),
             background: state.background.clone(),
             cloud: state.cloud.clone(),
+            version: self.version.get().cloned().unwrap_or_default(),
             total_memory: job::total_memory(),
         };
         for (owner, event) in mem::take(&mut state.unclaimed) {

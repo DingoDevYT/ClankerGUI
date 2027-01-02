@@ -89,7 +89,11 @@ ClankerGUI looks for a new version by itself and shows **Update now** when there
 
 To look right now: **Settings → General → Check for updates**.
 
-The phone app keeps itself up to date as well, from version 1.3 on. It looks twice a day, and installs a new version while you are not using it; the pairing stays. Android may want a yes for that, and then a notification asks for it. If you have an older one, open the [newest APK](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk) over it once. Which version it is stands under **Alerts and pairing**: hold the app's icon to get there.
+**Update now** shows on a paired phone as well, and updates the PC from there. That takes about a minute, and the phone then has the new version too, because it shows what the PC has.
+
+The phone app keeps itself up to date as well, from version 1.3 on. It looks twice a day, and a minute after you put it away, and installs a new version while you are not using it; the pairing stays. Android may want a yes for that, mostly the first time, and then a notification asks for it. If you have an older one, open the [newest APK](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk) over it once.
+
+Which version it is stands under **Settings → Alerts, pairing and updates on this phone**, with **Update this app** when there is a newer one. Holding the app's icon leads there too.
 
 ## Removing it
 

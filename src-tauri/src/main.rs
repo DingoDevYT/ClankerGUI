@@ -29,12 +29,13 @@ use std::{
 };
 
 use accounts::AccountStatus;
+use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hub::{ChatOptions, Client, Draft, FRESH, FetchedConversation, Hub, SaveIn, SendRequest, ServerEvent, Snapshot, Which};
 use media::Media;
 use overnight::{Overnight, Plan, UsageWindow};
 use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
-use remote::{Pairing, Remote, RemoteStatus};
+use remote::{Pairing, Remote, RemoteStatus, Updates};
 use report::Report;
 use store::{Settings, Store};
 use styles::{ADDON_HEADERS, Styles};
@@ -340,20 +341,32 @@ async fn find_update(app: &AppHandle) -> Result<Option<Update>, String> {
     updater.check().await.map_err(|e| format!("Could not check for updates: {e}"))
 }
 
-/// The version waiting in the repo, or nothing if this is the newest.
-#[tauri::command]
-async fn update_check(app: AppHandle) -> Result<Option<String>, String> {
-    Ok(find_update(&app).await?.map(|update| update.version))
+/// Versions from the repo.
+struct Updater(AppHandle);
+
+#[async_trait]
+impl Updates for Updater {
+    async fn check(&self) -> Result<Option<String>, String> {
+        Ok(find_update(&self.0).await?.map(|update| update.version))
+    }
+
+    async fn install(&self) -> Result<(), String> {
+        let update = find_update(&self.0).await?.ok_or("This is the newest version.")?;
+        let installer = update.download(|_, _| {}, || {}).await.map_err(|e| format!("Could not download the update: {e}"))?;
+        // Installing ends the app at once, without `RunEvent::Exit`.
+        self.0.state::<Arc<Hub>>().save_running();
+        update.install(installer).map_err(|e| format!("Could not start the update: {e}"))
+    }
 }
 
-/// Starts the installer of the newest version, which opens the app again once it is done.
 #[tauri::command]
-async fn update_install(app: AppHandle, hub: State<'_, Arc<Hub>>) -> Result<(), String> {
-    let update = find_update(&app).await?.ok_or("This is the newest version.")?;
-    let installer = update.download(|_, _| {}, || {}).await.map_err(|e| format!("Could not download the update: {e}"))?;
-    // Installing ends the app at once, without `RunEvent::Exit`.
-    hub.save_running();
-    update.install(installer).map_err(|e| format!("Could not start the update: {e}"))
+async fn update_check(app: AppHandle) -> Result<Option<String>, String> {
+    Updater(app).check().await
+}
+
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    Updater(app).install().await
 }
 
 /// Which file of the web app a phone's request means, or None if it tries to leave the folder.
@@ -430,7 +443,7 @@ fn main() {
             tauri::async_runtime::block_on(hub.pick_up(&version));
             let styles = Styles::new(data.join("styles"));
             let handle = app.handle().clone();
-            let remote = Remote::new(hub.clone(), styles.clone(), Box::new(move |path| asset(&handle, path)));
+            let remote = Remote::new(hub.clone(), styles.clone(), Box::new(move |path| asset(&handle, path)), Arc::new(Updater(app.handle().clone())));
             let shared = hub.clone();
             // Being out of reach is shown in Settings; it should not hold up the app.
             tauri::async_runtime::spawn(async move { shared.follow_remote_setting().await });

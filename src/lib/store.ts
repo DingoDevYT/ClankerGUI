@@ -97,6 +97,8 @@ interface AppState {
   sessionSettings: string | null;
   /** Where the open chat should scroll to: a message, and a file in it. */
   goTo: { message: string; path: string } | null;
+  /** Of the app on the PC. A page on a phone is as old as the version it was loaded from. */
+  version: string;
   /** The newer version waiting in the repo, if there is one. */
   update: { version: string | null; installing: boolean };
   /** A problem with the app itself, shown until dismissed. */
@@ -153,6 +155,7 @@ export const useApp = create<AppState>()(() => ({
   fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null, account: null, parent: null },
   drafts: {},
   editing: {},
+  version: "",
   queues: {},
   runs: {},
   unread: {},
@@ -214,6 +217,8 @@ export async function start() {
   started = true;
   addEventListener("hashchange", openLinked);
   addEventListener("focus", lookInCloud);
+  setInterval(lookForUpdateNow, LOOK_EVERY);
+  takeUpKept();
   try {
     // A device that is no longer accepted also forgets the chats it was showing.
     const link = (now: Link) => set(now === "unpaired" ? { ...useApp.getInitialState(), link: now } : { link: now });
@@ -223,8 +228,34 @@ export async function start() {
   }
 }
 
-function receiveSnapshot({ client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, background, cloud, totalMemory }: Snapshot) {
+const KEPT = "kept";
+const LOOK_EVERY = 30 * 60_000;
+const LOOK_AGAIN = 10 * 60_000;
+let lookedAt = 0;
+
+/** Without internet there is nothing to say; Settings has a button that does. */
+function lookForUpdateNow() {
+  if (Date.now() - lookedAt < LOOK_AGAIN) return;
+  lookedAt = Date.now();
+  lookForUpdate().catch(() => {});
+}
+
+/** Loads the page of the new version, with the same chat and what has been typed. */
+function startAfresh() {
+  const { drafts, activeId } = get();
+  sessionStorage.setItem(KEPT, JSON.stringify({ drafts, activeId }));
+  location.reload();
+}
+
+function takeUpKept() {
+  const kept = sessionStorage.getItem(KEPT);
+  sessionStorage.removeItem(KEPT);
+  if (kept) set(JSON.parse(kept));
+}
+
+function receiveSnapshot({ version, client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, background, cloud, totalMemory }: Snapshot) {
   const old = get();
+  if (old.remote && old.version && old.version !== version) return startAfresh();
   client = id;
   applyTheme(settings.theme);
   const deleted = old.activeId && has(old.chats, old.activeId) && !has(chats, old.activeId);
@@ -248,6 +279,9 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
     unread: { ...old.unread, ...Object.fromEntries(finished.map((run) => [run, true])) },
     problem: null,
     ready: true,
+    version,
+    // One that was being installed would have brought another version.
+    update: { ...old.update, installing: false },
     ...(!old.ready && { fresh: pickOptions({ ...settings, setup: null, cwd: settings.defaultCwd, account: null, parent: null }) }),
   });
   for (const chat of chats) if (runs[chat.id] || chat.id === activeId) fetchQuietly(chat.id);
@@ -258,6 +292,7 @@ function receiveSnapshot({ client: id, settings, providers, chats, runs, queues,
   if (old.status?.ready) loadCatalog();
   else checkProvider().catch(report);
   openLinked();
+  lookForUpdateNow();
 }
 
 /** Someone who comes back may have been busy on claude.ai with the chat that is open. */
@@ -318,6 +353,8 @@ export async function lookForUpdate() {
 export function installUpdate() {
   set((s) => ({ update: { ...s.update, installing: true } }));
   api.updateInstall().catch((error) => {
+    // On a phone the line to the PC drops as the app there closes, which is how it should go.
+    if (get().link !== "online") return;
     set((s) => ({ update: { ...s.update, installing: false } }));
     report(error);
   });
