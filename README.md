@@ -1,85 +1,116 @@
 # ClankerGUI
 
-A Windows desktop app for Claude Code, with an Android app that controls it from anywhere.
+**Claude Code in a window of its own.** A free, open source desktop app for Windows that runs many Claude Code chats at once, shows you everything they do, and lets you answer them from your phone.
 
-![A chat in ClankerGUI, with helpers on the conveyor above the typing bar](docs/desktop.png)
+<!-- trailer -->
 
-## Download
-
-**[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** and open it. It installs, puts ClankerGUI on your desktop and Start menu, and starts it. It looks for new versions by itself and shows **Update now** when there is one. Your chats stay.
-
-- If you downloaded this whole folder instead, double-click **Install or open ClankerGUI** in it. It installs ClankerGUI the first time and opens it after that.
-- It is not signed, so Windows may say it protected your PC. Choose **More info**, then **Run anyway**.
-- You need Windows 10 or 11 and [Claude Code](https://code.claude.com/docs/en/setup), signed in with your own account. If it is missing, the app shows how to get it.
-
-**[Download for Android](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk)** (Android 10 or newer) if you want your chats on your phone too:
-
-1. To use it away from home, install [Tailscale](https://tailscale.com/download) on the PC and the phone, signed in to the same account. At home, your own Wi-Fi works without it. You can also do this later: a paired phone picks it up by itself the next time it is at home.
-2. In ClankerGUI on the PC, open **Settings → Phone**, switch on **ClankerGUI app on your phone** and choose **Pair a phone**. If Windows Firewall asks, allow it on private networks.
-3. Scan the code inside the phone app. From then on it finds your PC by itself, also when addresses change.
-
-This is an early version. The phone app has not been tried on many phones yet.
+**[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** · [Download for Android](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk) · [How to install](docs/install.md) · [How to use it](docs/guide.md) · [Make it yours](docs/styles.md)
 
 ## What it does
 
-- Your existing chats from the Claude app and the terminal are already there, read straight from your PC. When you carry one on, it becomes a copy and the original stays as it was.
-- Put a chat away without losing it: archived chats wait at the end of the list, with a search, and come back with one click.
-- Pinned chats stay at the top. Your pins and extensions from the Claude app, such as Blender, come along. So does Claude in Chrome, if you have it on by default in Claude Code.
-- Chats keep working while ClankerGUI updates, or when you close it. Open it again and you are back in the middle of them.
-- Send now: Claude drops the step it is on, reads your queued message at once and goes on from there.
-- How much of your plan is used is always in view, as a ring, a bar or a number. Under each reply it says about how much of it that reply took.
-- Settings for each session: its name, icon and colour, everything you chose when you set it up, and a search through all its pictures, video and sound.
-- Pictures, video and sound that Claude makes show up right in the chat. Open one to look through all of them with the arrow keys, or to find the file in its folder. Paste or drop anything in: pictures, files, folders, long text.
-- What Claude leaves running in the background, and the times it plans for itself, in a list for each chat, with a button to stop each job.
-- More than one Claude account, each with its own name and picture: change between them with one click, or keep a chat on one of them. Nothing that is running stops when you do. Each signs in through Claude Code itself, and they share your chats, skills and settings.
-- The cloud sessions of every account, right in the sidebar: read them, write to them and follow them as they work, without changing accounts. Name, pin and archive them too.
-- Model and effort are chosen for each chat.
-- Many chats at once, grouped by project. Every helper Claude sends out stays in view.
-- Lanes: chats that work beside a main chat, at the same time. Ask Claude to spin some up, or start one yourself. They stand below their main chat with what each is doing, and can report back to it.
-- Permission requests you can answer on the PC or the phone, and a permission level for each chat.
-- A setup screen for new chats, which you can skip: the kind of job, skills and tools, and how hard to work. Save your choices as loadouts.
-- Processor and memory limits for what Claude runs, enforced by Windows.
-- Overnight mode, which stops at a time or a usage limit and writes a morning report.
-- Ctrl and +, − or 0 makes everything larger, smaller or normal again.
-- Styles: nine built in, or describe your own and watch the app change.
+**See everything**
+- Many chats at once, grouped by project. Every file Claude reads, every command it runs and every helper it sends out shows as it happens.
+- **Lanes**: chats that work beside a main chat at the same time. Ask Claude to spin some up, or start one yourself. They can report back.
+- **Cloud sessions** of every account beside your own chats: read them, write to them, and download the files they send you.
+- Pictures, video and sound that Claude makes show right in the chat.
 
-![Picking a style, and making your own](docs/styles.png)
+**Stay in charge**
+- Say yes or no to what Claude wants to do, on the PC or on your phone. Each chat has its own level of permission.
+- **Send now** has Claude drop the step it is on and read your message at once.
+- Limits on the processor and memory Claude may use, which Windows enforces.
+- How much of your plan is used is always in view, and about how much each reply took.
 
-ClankerGUI is not made by or connected with Anthropic. It runs the `claude` command on your PC with the login that command already has.
+**Let it run**
+- Chats keep working while ClankerGUI updates, closes or crashes. Open it again and you are back in the middle of them.
+- **Overnight mode** works through the night, stops at a time or a usage limit, and has a report ready in the morning.
+- What runs in the background and what is planned for later, in a list for each chat.
 
-## Build it yourself
+**Make it yours**
+- Nine styles, or describe your own and watch the app change.
+- More than one Claude account, one click apart. Keep a chat on one of them if you like.
+- Your chats from the Claude app and the terminal are there already. Pin them, archive them, give them a name, an icon and a colour.
 
-You need [Node.js](https://nodejs.org) and what [Tauri needs on Windows](https://tauri.app/start/prerequisites/).
+![A chat in ClankerGUI, with helpers on the conveyor above the message box](docs/desktop.png)
 
-```
-npm install
-npm run tauri dev      # run with live reload
-npm run tauri build    # app and installer in src-tauri/target/release
-npm test               # interface tests
-cd src-tauri && cargo test
+## Install it
+
+You need Windows 10 or 11, and [Claude Code](https://code.claude.com/docs/en/setup) with an account that may use it. If Claude Code is missing, paste this into PowerShell first, or let ClankerGUI show you how:
+
+```powershell
+irm https://claude.ai/install.ps1 | iex
 ```
 
-The Android app is in `android`. It needs JDK 17 in `JAVA_HOME`, the Android SDK, and a signing key of your own: `android/release.jks` with the alias `clankergui`, and its password in `android/keystore.properties` as `password=…`. Then run `gradlew.bat assembleRelease`. Keep both files safe and private, because without them no update can install over the version on your phone.
+Then:
 
-## Publish a new version
+1. **[Download ClankerGUI-Setup.exe](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** and open it.
+2. If Windows says it **protected your PC**, choose **More info**, then **Run anyway**. It says that about every program that has no paid certificate. The code is all here, and each release is [installed on a clean Windows](https://github.com/DingoDevYT/ClankerGUI/actions/workflows/install.yml) to see that it works.
+3. That was it. ClankerGUI is on your desktop and in the Start menu, and opens by itself.
 
-Commit your changes, then:
+Or all of it in one line, in PowerShell:
 
+```powershell
+irm https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe -OutFile "$env:TEMP\ClankerGUI-Setup.exe"; & "$env:TEMP\ClankerGUI-Setup.exe"
 ```
-npm run release 0.2.0 "What is new"
-```
 
-It tests, builds and signs that version and puts it in the repo's releases, where every copy of the app finds it. `src-tauri/updater.key` signs updates. Keep it safe and private: whoever has it can update everyone's app, and without it nobody's app accepts another update.
+### On your phone
 
-In a fork, make your own key with `npx tauri signer generate -w src-tauri/updater.key`, put its public half in `src-tauri/tauri.conf.json`, and change the repo's name there and in `scripts/release.mjs`.
+For Android 10 or newer. The PC does the work, so it has to be on.
+
+1. On the PC: **Settings → Phone**, switch on **ClankerGUI app on your phone**. If Windows Firewall asks, allow it on private networks.
+2. To use it away from home, install [Tailscale](https://tailscale.com/download) on both, signed in to the same account. For at home only, choose **Allow this network** instead.
+3. On the phone: open [ClankerGUI.apk](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk), and let your browser install it when Android asks.
+4. On the PC: **Pair a phone**. On the phone: **Scan the code**.
+
+[The long version](docs/install.md) has every step, and what to do when one does not work.
+
+## Your first five minutes
+
+1. **Sign in.** The dot at the bottom left is green when Claude Code is there. If you have never signed in, choose **Settings → Accounts → Sign in**: Claude's own sign-in opens in your browser.
+2. **Start a chat.** **New chat** (Ctrl+N) asks what it is for, which folder to work in and what Claude may do. Everything there is optional, and **Skip** goes straight to an empty chat.
+3. **Answer it.** When Claude wants to run a command or change a file, the question shows above the message box. **Ask permissions** under the box decides how much it asks.
+4. **Do two things at once.** Say "spin up a lane that fixes the menu while you do the rest", or choose **New lane** in the chat's **⋯** menu.
+5. **Go to bed.** The moon at the bottom starts overnight mode: pick the chats and when to stop.
+6. **Change how it looks.** **Settings → Styles**. Ctrl+Alt+0 always brings the original back.
+
+[The guide](docs/guide.md) has the rest, with all the keys.
+
+## Update it, or remove it
+
+- **Update**: **Update now** shows up by itself when there is a new version. Your chats stay, and keep working meanwhile.
+- **Remove**: Windows **Settings → Apps → ClankerGUI → Uninstall**. Your chats stay on the PC unless you tick **Delete the application data**. Claude Code is left alone.
+
+## If something is in the way
+
+| What you see | What to do |
+| --- | --- |
+| Windows protected your PC | **More info**, then **Run anyway** |
+| The antivirus blocks it | Check that the file is [the one from here](docs/install.md#2-clankergui), then allow it |
+| Claude Code needs setting up | Install it with the line above, then **Check again**. If it is somewhere unusual: **Settings → Claude → Claude location** |
+| You are not signed in | **Settings → Accounts → Sign in** |
+| The setup mentions WebView2 | Get it from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/), then open the setup again |
+| The phone cannot find the PC | The PC has to be awake with ClankerGUI open, and both need Tailscale on, or the same Wi-Fi. [More](docs/install.md#when-something-is-in-the-way) |
+
+Anything else: [open an issue](https://github.com/DingoDevYT/ClankerGUI/issues/new/choose).
+
+## What it does with your data
+
+Chats and settings are kept on your PC. ClankerGUI has no account, no server and no tracking; all it does online by itself is ask GitHub whether there is a new version. Claude Code sends your messages to Anthropic, as it does in the terminal. The phone talks to your PC and to nobody else. [Who sees what](docs/guide.md#who-sees-what), for when an account is shared.
 
 ## Change it
 
 | Page | What it is for |
 | --- | --- |
-| [docs/guide.md](docs/guide.md) | Everything the app can do, and where to find it |
 | [docs/styles.md](docs/styles.md) | Making a style: colours, layout, fonts and add-ons, without touching the app itself |
 | [docs/customize.md](docs/customize.md) | Recipes for changing the app: a colour, a form for Clank, a setting, a tab, a command, another provider |
 | [docs/architecture.md](docs/architecture.md) | How the parts work together, and what each file holds |
 | [docs/remote.md](docs/remote.md) | The commands and events, and the link to the phone |
-| [AGENTS.md](AGENTS.md) | The rules and checks. AI agents such as Claude Code read it by themselves, so you can open this folder in ClankerGUI and ask for the change you want |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Building it yourself, sending a change, publishing your own version |
+| [AGENTS.md](AGENTS.md) | The rules and checks. AI agents read it by themselves, so you can open this folder in ClankerGUI and ask for the change you want |
+
+![Picking a style, and making your own](docs/styles.png)
+
+## License
+
+[MIT](LICENSE): use it, change it and share it, also for money. The fonts in it have [their own open license](public/font-licenses.txt).
+
+ClankerGUI is not made by or connected with Anthropic. It runs the `claude` command on your PC with the sign-in that command already has.

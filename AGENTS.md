@@ -11,6 +11,8 @@ A Windows desktop app for Claude Code (Tauri 2: Rust backend, React 19 and Tailw
 | Know how the parts work together | [docs/architecture.md](docs/architecture.md): what each file holds, and the life of a message |
 | Use the commands, events or the phone link | [docs/remote.md](docs/remote.md) |
 | Know what the app can do | [docs/guide.md](docs/guide.md) |
+| Help someone install it, or find out why it does not start | [docs/install.md](docs/install.md) |
+| Build, publish or send a change | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
 ## Commands
 

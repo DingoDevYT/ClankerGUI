@@ -1,6 +1,6 @@
 # Using ClankerGUI
 
-What there is and where to find it. To get started, see the [README](../README.md).
+What there is and where to find it. To get started, see [how to install it](install.md).
 
 ## Chats
 
@@ -87,7 +87,7 @@ The ring beside the account shows how much of the plan is used: the five hours o
 
 ## Your phone
 
-The Android app shows the same chats and does nearly everything the PC does, and tells you when a chat needs you. The README says how to pair it. At home it uses your Wi-Fi; away from home it needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
+The Android app shows the same chats and does nearly everything the PC does, and tells you when a chat needs you. [How to install it](install.md#3-your-phone) says how to pair it. At home it uses your Wi-Fi; away from home it needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
 
 ## Keys
 

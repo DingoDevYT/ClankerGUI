@@ -5,8 +5,11 @@ import { test } from "node:test";
 
 const root = join(import.meta.dirname, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8").replaceAll("\r\n", "\n");
-const pages = ["README.md", "AGENTS.md", ...readdirSync(join(root, "docs")).filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
+const pages = ["README.md", "AGENTS.md", "CONTRIBUTING.md", ...readdirSync(join(root, "docs")).filter((f) => f.endsWith(".md")).map((f) => `docs/${f}`)];
 const names = (text: string, pattern: RegExp) => [...new Set([...text.matchAll(pattern)].map((m) => m[1]))].sort();
+
+/** The addresses GitHub gives the headings of a page. */
+const heads = (text: string) => [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1].toLowerCase().replace(/[^\w\s-]/g, "").replaceAll(" ", "-"));
 
 test("the page about styles is current; if not, run npm run docs", async () => {
   const { isCurrent } = (await import(new URL("../scripts/docs.mjs", import.meta.url).href)) as { isCurrent: () => boolean };
@@ -22,8 +25,8 @@ test("every file and page the docs name exists", () => {
       assert.ok(existsSync(join(root, path)), `${page} names ${path}`);
     }
     for (const link of names(text, /\]\((?!https?:|#)([^)#]+)/g)) assert.ok(existsSync(join(root, dirname(page), link)), `${page} links to ${link}`);
-    const heads = [...text.matchAll(/^#+ (.+)$/gm)].map((m) => m[1].toLowerCase().replace(/[^\w\s-]/g, "").replaceAll(" ", "-"));
-    for (const link of names(text, /\]\(#([^)]+)\)/g)) assert.ok(heads.includes(link), `${page} links to #${link}`);
+    for (const link of names(text, /\]\(#([^)]+)\)/g)) assert.ok(heads(text).includes(link), `${page} links to #${link}`);
+    for (const [, other, link] of text.matchAll(/\]\((?!https?:)([^)#]+)#([^)]+)\)/g)) assert.ok(heads(read(join(dirname(page), other))).includes(link), `${page} links to ${other}#${link}`);
   }
 });
 

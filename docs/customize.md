@@ -2,7 +2,7 @@
 
 Each recipe names every file it touches. For how things look, try a style first: it needs no code, works on phones, and survives updates. [styles.md](styles.md) is the whole guide, and in the app **Settings → Styles → Tweak this one** has Claude change one while you watch.
 
-Changing the app itself means building your own copy: see "Build it yourself" and "Publish a new version" in the [README](../README.md).
+Changing the app itself means building your own copy: see "Build it yourself" and "Publish a new version" in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 - [Looks](#looks): [colours](#change-the-colours), [a built-in style](#add-a-built-in-style), [a layout choice](#add-a-layout-choice-for-styles), [a font](#add-a-font), [a place for add-ons](#add-a-place-for-add-ons)
 - [Clank](#clank): [a form](#add-a-form), [a colour](#add-a-colour), [what he turns into](#change-what-he-turns-into-for-a-tool)
