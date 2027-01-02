@@ -11,7 +11,7 @@ $app = "$env:LOCALAPPDATA\ClankerGUI\clankergui.exe"
 $data = "$env:APPDATA\com.clankergui.desktop"
 $uninstall = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClankerGUI"
 $shortcuts = "$([Environment]::GetFolderPath('Desktop'))\ClankerGUI.lnk", "$([Environment]::GetFolderPath('Programs'))\ClankerGUI.lnk"
-$port = 9333
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
 # Removing it would end the chats of someone who uses it.
 if ((Test-Path $app) -or (Test-Path $data)) { throw "ClankerGUI is on this PC already. This is only for a clean Windows." }
@@ -34,28 +34,20 @@ function Confirm-That([string]$What, $Good) {
   Write-Host "ok   $What"
 }
 
-# Asks the page inside the window, as the developer tools of a browser would.
-function Ask-Page([string]$Method, [hashtable]$Params = @{}) {
-  $page = (Invoke-RestMethod "http://127.0.0.1:$port/json") | Where-Object { $_.type -eq "page" } | Select-Object -First 1
-  $socket = New-Object Net.WebSockets.ClientWebSocket
-  $none = [Threading.CancellationToken]::None
-  $socket.ConnectAsync($page.webSocketDebuggerUrl, $none).Wait()
-  $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json @{ id = 1; method = $Method; params = $Params } -Compress -Depth 5))
-  $socket.SendAsync([ArraySegment[byte]]$bytes, "Text", $true, $none).Wait()
-  $buffer, $answer = (New-Object byte[] 65536), (New-Object IO.MemoryStream)
-  do {
-    $part = $socket.ReceiveAsync([ArraySegment[byte]]$buffer, $none).Result
-    $answer.Write($buffer, 0, $part.Count)
-  } until ($part.EndOfMessage)
-  $socket.Dispose()
-  ([Text.Encoding]::UTF8.GetString($answer.ToArray()) | ConvertFrom-Json).result
+# The words in the app's window, read as a screen reader does. That works for a window Windows opened too, and
+# however it was started, where a debugging port only works for one this script opens, and not on every Windows.
+function Read-Window {
+  $running = Get-Process clankergui -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $running) { return "" }
+  $its = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ProcessIdProperty), $running.Id
+  $window = [Windows.Automation.AutomationElement]::RootElement.FindFirst("Children", $its)
+  if (-not $window) { return "" }
+  # It changes while it is being read.
+  try { ($window.FindAll("Descendants", [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }) -join "`n" } catch { "" }
 }
-
-function Read-Page { try { (Ask-Page "Runtime.evaluate" @{ expression = "document.body.innerText" }).result.value } catch { "" } }
 
 # What someone in front of it would see.
 function Save-Screen([string]$Picture) {
-  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bitmap = New-Object Drawing.Bitmap $screen.Width, $screen.Height
   [Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
@@ -69,18 +61,12 @@ function Confirm-Installed([string]$Version, [string]$Picture) {
   Confirm-That "it is version $Version" ((Get-ItemProperty $uninstall).DisplayVersion -eq $Version -and (Get-Item $app).VersionInfo.ProductVersion -like "$Version*")
   $shell = New-Object -ComObject WScript.Shell
   foreach ($shortcut in $shortcuts) { Confirm-That "$shortcut opens it" ($shell.CreateShortcut($shortcut).TargetPath -eq $app) }
-  Wait-Until "it opened a window by itself" 60 { Get-Process clankergui -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "ClankerGUI" } }
-  Start-Sleep 8
-  Save-Screen "$Picture-by-itself.png"
-  # Windows opened that one, so this script cannot look inside. It can once it opens the app itself.
-  Stop-App
-  Start-Process $shortcuts[0]
-  Wait-Until "opened from the desktop, its window shows the app" 120 { (Read-Page) -match "New chat" }
+  Wait-Until "it opened by itself" 60 { Get-Process clankergui -ErrorAction SilentlyContinue }
+  Wait-Until "its window shows the app" 120 { (Read-Window) -match "New chat" }
   if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
-    Wait-Until "it says how to get Claude Code, which is not here" 60 { (Read-Page) -match "Claude Code needs setting up" }
+    Wait-Until "it says how to get Claude Code, which is not here" 60 { (Read-Window) -match "Claude Code needs setting up" }
   }
-  Start-Sleep 2
-  [IO.File]::WriteAllBytes("$Out\$Picture.png", [Convert]::FromBase64String((Ask-Page "Page.captureScreenshot" @{ format = "png" }).data))
+  Save-Screen "$Picture.png"
 }
 
 function Remove-App([string[]]$Arguments) {
@@ -96,9 +82,6 @@ try {
   Write-Host ("WebView2 was here before: " + [bool]$webview)
   $version = (Invoke-RestMethod "$download/latest.json").version
 
-  # Lets this script see the page of an app it opens.
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-allow-origins=*"
-
   Write-Host "`nThe setup, as the README has it for a terminal"
   irm "$download/ClankerGUI-Setup.exe" -OutFile "$env:TEMP\ClankerGUI-Setup.exe"; & "$env:TEMP\ClankerGUI-Setup.exe"
   Confirm-Installed $version "installed"
@@ -106,7 +89,10 @@ try {
   Write-Host "`nThe file in the folder, with the app there already"
   Stop-App
   & cmd /c "`"$Launcher`""
-  Wait-Until "it opens the app" 60 { (Read-Page) -match "New chat" }
+  Wait-Until "it opens the app" 60 { (Read-Window) -match "New chat" }
+  Stop-App
+  Start-Process $shortcuts[0]
+  Wait-Until "and so does the desktop" 60 { (Read-Window) -match "New chat" }
 
   Write-Host "`nUninstalling"
   Remove-App "/S"
@@ -125,7 +111,10 @@ try {
   Write-Host "`nBAD  $_"
   "BAD $_" | Set-Content "$Out\result.txt"
   # What is on the screen usually says why.
-  try { Save-Screen "screen.png" } catch {}
+  try {
+    Save-Screen "screen.png"
+    Write-Host "Its window says:" (Read-Window)
+  } catch {}
   exit 1
 } finally {
   Stop-Transcript | Out-Null
