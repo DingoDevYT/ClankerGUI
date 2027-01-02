@@ -1,4 +1,4 @@
-import { Bot, ChevronRight, CircleAlert } from "lucide-react";
+import { Bot, ChevronRight, CircleAlert, Pencil } from "lucide-react";
 import { memo, type ReactNode, useMemo } from "react";
 import { duration, findHelpers, type Helper } from "../lib/crew";
 import { shareText } from "../lib/overnight";
@@ -13,9 +13,9 @@ import { Markdown } from "./Markdown";
 import { Gallery } from "./Media";
 import { Answers } from "./QuestionCard";
 import { SetupLine } from "./SetupLine";
-import { Icon } from "./ui";
+import { Icon, IconButton } from "./ui";
 
-function UserMessage({ message }: { message: Message }) {
+function UserMessage({ message, onEdit }: Pick<Props, "message" | "onEdit">) {
   const text = message.parts[0]?.type === "text" ? message.parts[0].text : "";
   return (
     <div data-part="yours" data-message={message.id} className="flex flex-col items-end gap-1.5">
@@ -28,8 +28,19 @@ function UserMessage({ message }: { message: Message }) {
         </div>
       )}
       {message.by && <FromChat message={message} text={text} />}
-      {text && !message.by && (
-        <div data-part="bubble" className="selectable max-w-[80%] rounded-[1.25rem] rounded-br-md bg-[var(--bubble,var(--surface))] px-4 py-2.5 text-[0.9375rem] wrap-anywhere whitespace-pre-wrap text-[color:var(--bubble-ink,var(--fg))]">{text}</div>
+      {!message.by && (
+        <div className="group flex w-full items-center justify-end gap-1">
+          {onEdit && (
+            <IconButton
+              icon={Pencil}
+              label="Edit, and go on from here"
+              data-part="edit"
+              onClick={() => onEdit(message)}
+              className="text-faint opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+            />
+          )}
+          {text && <div data-part="bubble" className="selectable max-w-[80%] rounded-[1.25rem] rounded-br-md bg-[var(--bubble,var(--surface))] px-4 py-2.5 text-[0.9375rem] wrap-anywhere whitespace-pre-wrap text-[color:var(--bubble-ink,var(--fg))]">{text}</div>}
+        </div>
       )}
     </div>
   );
@@ -120,8 +131,10 @@ interface Props {
   live: boolean;
   cwd: string | null;
   media?: Media[];
+  /** Missing where a message cannot be changed. */
+  onEdit?: (message: Message) => void;
 }
 
 export const MessageView = memo((props: Props) =>
-  props.message.role === "user" ? <UserMessage message={props.message} /> : <AssistantMessage {...props} />,
+  props.message.role === "user" ? <UserMessage {...props} /> : <AssistantMessage {...props} />,
 );

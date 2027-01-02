@@ -193,6 +193,8 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `column` | The column the messages and the message box are in |
 | `yours` | One of the owner's messages, with its attachments |
 | `bubble` | The text of it |
+| `edit` | The pencil beside it |
+| `editing` | What sending a changed message does, above the message box |
 | `from-chat` | A message from another chat: what a lane was told, or how it ended |
 | `reply` | One of Claude's messages |
 | `answer` | Text in it, with p, ul, table, code and so on inside |

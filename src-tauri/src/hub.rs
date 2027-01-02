@@ -63,6 +63,9 @@ pub const FRESH: Duration = Duration::from_secs(5);
 /// A chat in the cloud is not read again within this time.
 const JUST_READ: Duration = Duration::from_secs(3);
 const BYPASS: &str = "bypassPermissions";
+const ARCHIVED: &str = "This chat is archived. Unarchive it first.";
+/// How long a reply may take to stop before the chat can be taken back.
+const STOP_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Draft {
@@ -830,13 +833,19 @@ impl Hub {
     }
 
     fn forget(&self, state: &mut State, id: &str) -> Result<(), String> {
-        if let Ok(chat) = self.chat(state, id) {
-            images::remove_pasted(&self.images, &chat.messages);
-            for path in self.fetched(&chat.messages).values().filter(|path| path.parent() == Some(&self.images)) {
-                let _ = fs::remove_file(path);
+        let chat = self.chat(state, id);
+        self.store.delete(id)?;
+        if let Ok(Conversation { messages, .. }) = chat {
+            // A chat that was taken back shares its pictures with the one it was before.
+            // shortcut: what only the one deleted first has stays on disk, compare the two if that ever adds up
+            let first = messages.first().and_then(|message| message["id"].as_str()).unwrap_or_default();
+            if first.is_empty() || self.store.messages_with(first)?.is_empty() {
+                images::remove_pasted(&self.images, &messages);
+                for path in self.fetched(&messages).values().filter(|path| path.parent() == Some(&self.images)) {
+                    let _ = fs::remove_file(path);
+                }
             }
         }
-        self.store.delete(id)?;
         self.store.stop_following(id)?;
         if let Some(run) = state.runs.remove(id) {
             run.cancel.cancel();
@@ -990,7 +999,7 @@ impl Hub {
         }
         state.set_cloud(chat);
         if working {
-            self.start(state, now, None);
+            self.start(state, now, None, None);
         }
         Ok(())
     }
@@ -1027,25 +1036,15 @@ impl Hub {
         options: Option<ChatOptions>,
         client: Client,
     ) -> Result<(), String> {
-        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
-            return Err("There is nothing to send.".into());
-        }
         self.catch_up(&id)?;
         // Only the app itself can tell that another chat wrote it.
         let draft = Draft { by: draft.by.filter(|_| client == Client::Host), ..draft };
         let state = &mut *self.state.lock().unwrap();
+        self.check_draft(state, &draft, &client)?;
         if !draft.attachments.is_empty() && self.chat(state, &id).is_ok_and(|chat| self.cloud_of(&chat.meta).is_some()) {
             return Err("Files cannot be sent to a cloud session from here.".into());
         }
         let is_phone = matches!(client, Client::Phone(_));
-        if is_phone {
-            for path in &draft.attachments {
-                let pasted = Path::new(path).parent() == Some(&self.images);
-                if !pasted && !self.shows(state, path, has_attachment)? {
-                    return Err("Phones can only attach their own pictures.".into());
-                }
-            }
-        }
         if state.runs.contains_key(&id) {
             let mut queue = state.queues.remove(&id).unwrap_or_default();
             queue.push(QueuedMessage { id: uuid(), draft, client, sending: false });
@@ -1053,7 +1052,7 @@ impl Hub {
             return Ok(());
         }
         let chat = match (self.store.find(&id)?, options) {
-            (Some(chat), _) if chat.meta.archived_at.is_some() => return Err("This chat is archived. Unarchive it first.".into()),
+            (Some(chat), _) if chat.meta.archived_at.is_some() => return Err(ARCHIVED.into()),
             (Some(chat), _) => chat,
             (None, None) => return Err("That chat no longer exists.".into()),
             (None, Some(options)) => {
@@ -1073,12 +1072,115 @@ impl Hub {
                 Conversation { meta, messages: vec![] }
             }
         };
-        self.start(state, chat, Some(draft));
+        self.start(state, chat, Some(draft), None);
         Ok(())
     }
 
-    /// Without anything to say, a chat in the cloud is only followed.
-    fn start(self: &Arc<Self>, state: &mut State, chat: Conversation, draft: Option<Draft>) {
+    fn check_draft(&self, state: &State, draft: &Draft, client: &Client) -> Result<(), String> {
+        if draft.text.trim().is_empty() && draft.attachments.is_empty() {
+            return Err("There is nothing to send.".into());
+        }
+        for path in draft.attachments.iter().filter(|_| matches!(client, Client::Phone(_))) {
+            let pasted = Path::new(path).parent() == Some(&self.images);
+            if !pasted && !self.shows(state, path, has_attachment)? {
+                return Err("Phones can only attach their own pictures.".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes a chat back to before one of the owner's messages, and goes on from there with what the message
+    /// says now. That ends whatever the chat has going on. With `files`, what Claude changed since is put back.
+    /// If more goes than the answer to that message, the chat as it was stays too, archived.
+    pub async fn edit(self: &Arc<Self>, id: &str, message: &str, draft: Draft, files: bool, client: Client) -> Result<(), String> {
+        let draft = Draft { by: None, ..draft };
+        self.catch_up(id)?;
+        let place = |chat: &Conversation| {
+            let at = chat.messages.iter().position(|m| m["id"] == message && m["role"] == "user" && m["by"].is_null());
+            at.ok_or("That message is not in the chat any more.")
+        };
+        {
+            let state = self.state.lock().unwrap();
+            self.check_draft(&state, &draft, &client)?;
+            let chat = self.chat(&state, id)?;
+            place(&chat)?;
+            if chat.meta.archived_at.is_some() {
+                return Err(ARCHIVED.into());
+            }
+            if self.cloud_of(&chat.meta).is_some() {
+                return Err("Cloud sessions can only go back on claude.ai.".into());
+            }
+        }
+        let is_busy = || self.state.lock().unwrap().runs.contains_key(id);
+        let give_up_at = Instant::now() + STOP_LIMIT;
+        while is_busy() {
+            if Instant::now() > give_up_at {
+                return Err("Claude did not stop. Try again in a moment.".into());
+            }
+            self.stop(id);
+            sleep(FLUSH_EVERY).await;
+        }
+        self.release(id).await;
+
+        let request = self.request(&self.state.lock().unwrap(), &self.store.get(id)?.meta);
+        let chat = self.store.get(id)?;
+        let (prompt, _) = spoken(&draft_of(&chat.messages[place(&chat)?]));
+        let same = |m: &&Value| m["role"] == "user" && spoken(&draft_of(m)).0 == prompt;
+        let later = chat.messages[place(&chat)? + 1..].iter().filter(same).count();
+        let (session, transcript) = match &request.resume {
+            Some(Resume::Own(id)) => (id.clone(), claude_past::transcript_of(&request.cwd.to_string_lossy(), id)),
+            Some(Resume::Copy(file)) => (file.clone(), Some(PathBuf::from(file))),
+            _ => (String::new(), None),
+        };
+        let point = transcript.and_then(|transcript| claude_past::find_prompt(&transcript, &prompt, later));
+        if files {
+            let point = point.as_ref().ok_or("Claude has no note of that message, so the files cannot be put back.")?;
+            let provider = self.registry.get(&chat.meta.provider)?;
+            provider.restore_files(&self.store.settings()?, &request, &point.prompt).await?;
+        }
+
+        let state = &mut *self.state.lock().unwrap();
+        if state.runs.contains_key(id) {
+            return Err("The chat went on in the meantime. Try again.".into());
+        }
+        let mut chat = self.store.get(id)?;
+        let at = place(&chat)?;
+        if chat.messages.len() > at + 2 {
+            let ConversationMeta { title, session_id, .. } = chat.meta.clone();
+            let meta = ConversationMeta {
+                id: uuid(),
+                title: format!("{title} (before the edit)"),
+                // The transcript of another app is not to be written to.
+                session_id: session_id.filter(|_| matches!(request.resume, Some(Resume::Own(_)))),
+                pinned: false,
+                parent: None,
+                archived_at: Some(now_ms()),
+                ..chat.meta.clone()
+            };
+            self.store.save(&Conversation { meta: meta.clone(), messages: chat.messages.clone() })?;
+            state.emit(ServerEvent::Chat { meta });
+        }
+        let gone = chat.messages.split_off(at);
+        let plans = |m: &Value| m["parts"].as_array().into_iter().flatten().any(|part| part["name"] == "CronCreate");
+        if gone.iter().any(plans) {
+            state.set_background(&self.store, id, Background::default());
+        }
+        let back = point.and_then(|point| point.before).filter(|_| at > 0).map(|entry| Resume::Until { session, entry });
+        if back.is_none() {
+            // What is left, if anything, is told again as text.
+            chat.meta.session_id = None;
+        }
+        // With a later time, everyone who has the chat open reads it again.
+        chat.meta.updated_at = now_ms();
+        self.store.save(&chat)?;
+        state.emit(ServerEvent::Chat { meta: chat.meta.clone() });
+        self.start(state, chat, Some(draft), back);
+        Ok(())
+    }
+
+    /// Without anything to say, a chat in the cloud is only followed. `back` is where to go on from, if that is
+    /// not where the chat ended.
+    fn start(self: &Arc<Self>, state: &mut State, mut chat: Conversation, draft: Option<Draft>, back: Option<Resume>) {
         let (prompt, images) = draft.as_ref().map(spoken).unwrap_or_default();
         let history = chat.messages.iter().map(|m| HistoryMessage {
             role: m["role"].as_str().unwrap_or_default().into(),
@@ -1086,7 +1188,7 @@ impl Hub {
         });
         let news = draft.as_ref().and_then(|draft| news(&chat, &draft.text));
         let schedules = state.background.get(&chat.meta.id).map(|background| background.schedules.clone()).unwrap_or_default();
-        let request = TurnRequest {
+        let mut request = TurnRequest {
             schedules,
             prompt,
             images,
@@ -1094,6 +1196,10 @@ impl Hub {
             history: history.filter(|m| !m.text.is_empty()).collect(),
             ..self.request(state, &chat.meta)
         };
+        if back.is_some() {
+            // Until the copy has an id of its own, going on must not lead to the session it was made from.
+            (request.resume, chat.meta.session_id) = (back, None);
+        }
         let (id, provider) = (chat.meta.id.clone(), chat.meta.provider.clone());
         let control = self.begin(state, chat, draft.as_ref(), news);
         let turn = control.turn.id.clone();
@@ -1331,7 +1437,7 @@ impl Hub {
                 let next = queue.remove(0);
                 queue.iter_mut().for_each(|message| message.sending = false);
                 state.set_queue(id, queue);
-                return self.start(state, run.chat, Some(next.draft));
+                return self.start(state, run.chat, Some(next.draft), None);
             }
             Some(queue) => state.return_queue(id, queue),
             None => {}
@@ -1762,6 +1868,12 @@ fn user_message(Draft { text, attachments, by }: &Draft) -> Value {
     message
 }
 
+/// What was sent as this message.
+fn draft_of(message: &Value) -> Draft {
+    let attachments = message["attachments"].as_array().into_iter().flatten().filter_map(|path| path.as_str().map(String::from));
+    Draft { text: message_text(message), attachments: attachments.collect(), by: None }
+}
+
 fn empty_reply(id: &str, started_at: i64) -> Value {
     json!({ "id": id, "role": "assistant", "parts": [], "startedAt": started_at })
 }
@@ -2033,6 +2145,74 @@ pub mod tests {
             let reply = message_text(&hub.store.get("c").unwrap().messages[1]);
             assert_eq!(reply, format!("ask{}", heard.unwrap_or_default()));
         }
+    }
+
+    #[tokio::test]
+    async fn an_edited_message_takes_the_chat_back_to_it() {
+        let hub = hub();
+        let mut events = hub.listen();
+        let ended = |e: &ServerEvent| matches!(e, ServerEvent::TurnEnded { .. });
+        for text in ["one", "two", "three"] {
+            say(&hub, text, Client::Desktop);
+            until(&mut events, ended).await;
+        }
+        let texts = |id: &str| hub.store.get(id).unwrap().messages.iter().map(message_text).collect::<Vec<_>>();
+        let id_of = |at: usize| hub.store.get("c").unwrap().messages[at]["id"].as_str().unwrap().to_string();
+        let edit = async |message: &str, text: &str| hub.edit("c", message, draft(text, &[]), false, Client::Desktop).await;
+
+        // Only the answer to the last message goes, so nothing is kept of it.
+        edit(&id_of(4), "drei").await.unwrap();
+        until(&mut events, ended).await;
+        assert_eq!(texts("c"), ["one", "one", "two", "two", "drei", "drei"]);
+        assert_eq!(hub.store.list().unwrap().len(), 1);
+
+        // A reply being written stops for it, and the chat as it was is kept.
+        say(&hub, "wait", Client::Desktop);
+        let second = id_of(2);
+        edit(&second, "zwei").await.unwrap();
+        let seen = until(&mut events, |e| ended(e) && matches!(e, ServerEvent::TurnEnded { reply, .. } if message_text(reply) == "zwei")).await;
+        assert_eq!(texts("c"), ["one", "one", "zwei", "zwei"]);
+        let old = hub.store.list().unwrap().into_iter().find(|meta| meta.id != "c").unwrap();
+        assert_eq!((old.title.as_str(), old.archived_at.is_some(), old.session_id.as_deref()), ("one (before the edit)", true, Some("s1")));
+        assert_eq!(texts(&old.id), ["one", "one", "two", "two", "drei", "drei", "wait", "wait"]);
+        // Whoever has the chat open hears that what they have is old before the new turn begins.
+        let news: Vec<_> = seen.iter().map(|event| json!(event)["type"].as_str().unwrap().to_string()).collect();
+        assert!(news.windows(2).any(|two| two == ["chat", "turnStarted"]), "{news:?}");
+
+        assert!(edit(&second, "again").await.is_err());
+        assert!(edit(&id_of(1), "not mine").await.is_err());
+        assert!(edit(&id_of(0), " ").await.is_err());
+        assert!(hub.edit("c", &id_of(0), draft("files", &[]), true, Client::Desktop).await.is_err());
+        assert_eq!(texts("c").len(), 4);
+        edit(&id_of(0), "eins").await.unwrap();
+        until(&mut events, ended).await;
+        assert_eq!(texts("c"), ["eins", "eins"]);
+        hub.archive("c", true).await.unwrap();
+        assert!(edit(&id_of(0), "late").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn pictures_stay_for_as_long_as_one_half_of_a_chat_that_was_taken_back() {
+        let hub = hub();
+        let mut events = hub.listen();
+        fs::create_dir_all(&hub.images).unwrap();
+        let picture = hub.save_image(&[0x89, b'P', b'N', b'G', 1]).unwrap();
+        let path = picture.display().to_string();
+        hub.send("c".into(), draft("look", &[&path]), Some(options()), Client::Desktop).unwrap();
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        for text in ["two", "three"] {
+            say(&hub, text, Client::Desktop);
+            until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        }
+        let second = hub.store.get("c").unwrap().messages[2]["id"].as_str().unwrap().to_string();
+        hub.edit("c", &second, draft("zwei", &[]), false, Client::Desktop).await.unwrap();
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        let old = hub.store.list().unwrap().into_iter().find(|meta| meta.id != "c").unwrap();
+        hub.delete(&old.id).await.unwrap();
+        assert!(picture.exists());
+        hub.delete("c").await.unwrap();
+        assert!(!picture.exists());
+        fs::remove_dir_all(&hub.images).unwrap();
     }
 
     #[tokio::test]

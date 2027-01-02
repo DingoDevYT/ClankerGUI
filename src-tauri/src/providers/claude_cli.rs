@@ -57,6 +57,10 @@ const CAUGHT_UP: Duration = Duration::from_millis(500);
 const CUT_IN: &str = "<system-reminder>\nThe user sent this while you were working, which cut off the step you were on. That was \
     not a refusal. Take in what they say, then carry on with what you were doing, and run that step again if you still \
     need it, unless they ask for something else instead.\n</system-reminder>";
+/// What the CLI says when a chat, or the place in it, cannot be gone on from.
+const GONE: [&str; 2] = ["No conversation found", "No message found"];
+const NO_COPIES: &str = "Claude has no copies of the files from back then. It keeps them for chats that went on since ClankerGUI 0.13. \
+    Send it again without putting the files back.";
 /// Goes back when a question was waved through without an answer.
 const NO_ANSWER: &str = "No preference. Decide yourself, and say what you chose.";
 const MAX_OUTPUT: usize = 20_000;
@@ -242,6 +246,8 @@ pub fn command(exe: &Path) -> Command {
             }
         }
     }
+    // Claude keeps a copy of each file before it changes it, for `restore_files`.
+    command.env("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true");
     command
 }
 
@@ -330,6 +336,7 @@ async fn start_chat(launch: Launch, conversation_id: &str, resume: Option<&Resum
     match resume {
         Some(Resume::Own(id)) => args.extend(["--resume", id]),
         Some(Resume::Copy(transcript)) => args.extend(["--resume", transcript, "--fork-session"]),
+        Some(Resume::Until { session, entry }) => args.extend(["--resume", session, "--fork-session", "--resume-session-at", entry]),
         None => {}
     }
     let mut session = start(launch, &args).await?;
@@ -1609,8 +1616,9 @@ impl Provider for ClaudeCliProvider {
             let launch = launch(settings, &request, &self.servers(settings, &request).await?)?;
             let result = sessions.turn(launch.clone(), &request, resume, shared, &events, &mut control).await;
             match result {
-                // The CLI deletes old transcripts after a while; carry on from our own copy.
-                Err(error) if resume.is_some() && error.contains("No conversation found") => {
+                // The CLI deletes old transcripts after a while, and forgets what it has summarized; carry on
+                // from our own copy.
+                Err(error) if resume.is_some() && GONE.iter().any(|gone| error.contains(gone)) => {
                     sessions.turn(launch, &request, None, shared, &events, &mut control).await
                 }
                 result => result,
@@ -1626,6 +1634,19 @@ impl Provider for ClaudeCliProvider {
         let request = json!({ "subtype": "stop_task", "task_id": job });
         let message = json!({ "type": "control_request", "request_id": "stop-job", "request": request });
         kept.ok_or("That has ended already.")?.say(message.to_string())
+    }
+
+    async fn restore_files(&self, settings: &Settings, request: &TurnRequest, prompt: &str) -> Result<(), String> {
+        let Some(Resume::Own(session) | Resume::Copy(session)) = &request.resume else { return Err(NO_COPIES.into()) };
+        let mut command = command(&find_claude(settings).ok_or(NOT_FOUND)?);
+        let work = command.current_dir(&request.cwd).stdin(Stdio::null()).args(["--print", "--resume", session, "--rewind-files", prompt]).output();
+        let output = timeout(Duration::from_secs(60), work).await.map_err(|_| "Putting the files back took too long.")?;
+        let output = output.map_err(|e| format!("The files could not be put back: {e}"))?;
+        match String::from_utf8_lossy(&output.stderr).trim() {
+            _ if output.status.success() => Ok(()),
+            error if error.contains("No file checkpoint") => Err(NO_COPIES.into()),
+            error => Err(format!("The files could not be put back: {error}")),
+        }
     }
 
     async fn release(&self, conversation_id: &str) {

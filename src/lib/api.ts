@@ -52,6 +52,8 @@ export const api = {
     call<void>("set_chat_options", { conversationId, options }),
 
   sendMessage: (request: SendRequest) => call<void>("send_message", { request }),
+  /** Takes the chat back to this message and goes on from there with the draft. Resolves once it does. */
+  editMessage: (conversationId: string, messageId: string, draft: Draft, files: boolean) => call<void>("edit_message", { conversationId, messageId, draft, files }),
   /** Resolves to what the message was, or null if it is on its way already. */
   removeQueued: (conversationId: string, itemId: string) => call<Draft | null>("remove_queued", { conversationId, itemId }),
   sendNow: (conversationId: string, itemId: string) => call<void>("send_now", { conversationId, itemId }),

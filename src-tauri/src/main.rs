@@ -134,6 +134,17 @@ fn send_message(hub: State<Arc<Hub>>, request: SendRequest) -> Result<(), String
     hub.send(request.conversation_id, request.draft, Some(request.options), Client::Desktop)
 }
 
+#[tauri::command]
+async fn edit_message(
+    hub: State<'_, Arc<Hub>>,
+    conversation_id: String,
+    message_id: String,
+    draft: Draft,
+    files: bool,
+) -> Result<(), String> {
+    hub.edit(&conversation_id, &message_id, draft, files, Client::Desktop).await
+}
+
 #[tauri::command(async)]
 fn remove_queued(hub: State<Arc<Hub>>, conversation_id: String, item_id: String) -> Option<Draft> {
     hub.remove_queued(&conversation_id, &item_id)
@@ -456,6 +467,7 @@ fn main() {
             fetch_files,
             file_places,
             send_message,
+            edit_message,
             remove_queued,
             send_now,
             stop_message,

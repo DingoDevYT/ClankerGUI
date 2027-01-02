@@ -1,6 +1,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowUp, File, Folder, Plus, Square, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, File, Folder, LoaderCircle, Pencil, Plus, Square, X } from "lucide-react";
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { fileName, findChanges } from "../lib/conversation";
 import { addFiles } from "../lib/paste";
 import {
   activeCatalog,
@@ -12,18 +13,20 @@ import {
   editDraft,
   inCloud,
   removeQueued,
+  putFilesBack,
   sendNow,
   stop,
+  stopEditing,
   submitDraft,
   useApp,
 } from "../lib/store";
-import type { Choice } from "../lib/types";
+import type { Choice, Editing, FetchedConversation } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { Attachment } from "./Attachment";
 import { CloudPlace } from "./Cloud";
 import { FolderPicker, ModelPicker, ModePicker, PacePicker } from "./Pickers";
 import { StyleSlot } from "./StyleSlot";
-import { Icon, IconButton, Menu, MenuItem } from "./ui";
+import { Icon, IconButton, Menu, MenuItem, Switch } from "./ui";
 
 const pick = async (directory: boolean) => {
   const paths = await open({ directory, multiple: true });
@@ -43,8 +46,40 @@ function matchCommands(commands: Choice[], text: string) {
 
 const NO_COMMANDS: Choice[] = [];
 
+/** What sending a changed message does, and the way out. */
+function EditingBar({ chat, editing, running }: { chat: FetchedConversation; editing: Editing; running: boolean }) {
+  const id = useId();
+  const after = chat.messages.slice(chat.messages.findIndex((m) => m.id === editing.message) + 1);
+  // Of what its helpers changed, Claude keeps no copies.
+  const own = after.map((m) => ({ ...m, parts: m.parts.filter((p) => !p.parentId) }));
+  const files = [...new Set(findChanges(own).map((change) => fileName(change.path)))];
+  const goes = after.length > 1 ? `The ${after.length} messages after it go. The chat as it was stays under Archived.` : "Claude answers again from here.";
+  return (
+    <div data-part="editing" className="mb-2 rounded-2xl bg-sidebar py-2 pr-1 pl-4 text-[0.8125rem]">
+      <div className="flex items-start gap-2">
+        <Icon of={editing.sent ? LoaderCircle : Pencil} size={14} className={`mt-2 text-accent-text ${editing.sent ? "animate-spin" : ""}`} />
+        <div className="min-w-0 flex-1 py-1">
+          <p className="font-semibold">{editing.sent ? "Going back to that message" : "Editing an earlier message"}</p>
+          {!editing.sent && <p className="text-muted">{running ? "Claude stops what it is doing. " : ""}{goes}</p>}
+        </div>
+        {!editing.sent && <IconButton icon={X} label="Leave it as it was" onClick={() => stopEditing(chat.id)} />}
+      </div>
+      {files.length > 0 && !editing.sent && (
+        <div className="flex items-center gap-3 pt-1 pr-3 pb-1 pl-5.5">
+          <span id={id} title={files.join("\n")} className="min-w-0 flex-1">
+            Also undo what Claude changed in {files.length === 1 ? files[0] : `${files.length} files`}
+            <span className="block text-xs text-faint">Not what its commands and helpers did. Your own edits there since then go too.</span>
+          </span>
+          <Switch on={editing.files} onChange={(on) => putFilesBack(chat.id, on)} labelledBy={id} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Composer({ placeholder }: { placeholder: string }) {
   const draft = useApp(activeDraft);
+  const editing = useApp((s) => (s.activeId ? s.editing[s.activeId] : undefined));
   const queue = useApp(activeQueue);
   const running = useApp((s) => !!activeRun(s));
   const remote = useApp((s) => s.remote);
@@ -65,6 +100,10 @@ export function Composer({ placeholder }: { placeholder: string }) {
     // On a phone this would throw the keyboard up every time a chat opens.
     if (!remote) input.current?.focus();
   }, [activeId, remote]);
+  useEffect(() => {
+    // The message that is being changed is what you want to type in, on a phone as well.
+    if (editing?.message) input.current?.focus();
+  }, [editing?.message]);
   useEffect(() => setSelected(0), [draft.text]);
   useEffect(() => {
     list.current?.children[index]?.scrollIntoView({ block: "nearest" });
@@ -95,6 +134,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
         return;
       }
     }
+    if (event.key === "Escape" && editing && !editing.sent) return stopEditing(activeId!);
     // On a phone, Enter makes a new line and the button sends.
     if (event.key === "Enter" && !event.shiftKey && !remote) {
       event.preventDefault();
@@ -163,6 +203,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
           ))}
         </ul>
       )}
+      {editing && <EditingBar chat={chat!} editing={editing} running={running} />}
       <div data-part="message-box" className="rounded-3xl bg-surface shadow-float">
         {draft.attachments.length > 0 && (
           <div className="flex flex-wrap items-end gap-2 px-3 pt-3">
@@ -175,7 +216,7 @@ export function Composer({ placeholder }: { placeholder: string }) {
           ref={input}
           rows={1}
           value={draft.text}
-          placeholder={running ? "Queue another message" : placeholder}
+          placeholder={running && !editing ? "Queue another message" : placeholder}
           data-part="message-input"
           aria-label="Message"
           spellCheck
@@ -226,9 +267,9 @@ export function Composer({ placeholder }: { placeholder: string }) {
             <button
               type="button"
               data-part="send"
-              aria-label={running ? "Add to queue" : "Send"}
-              title={running ? "Add to queue" : "Send"}
-              disabled={!hasContent}
+              aria-label={running && !editing ? "Add to queue" : "Send"}
+              title={running && !editing ? "Add to queue" : "Send"}
+              disabled={!hasContent || !!editing?.sent}
               onClick={submitDraft}
               className="ml-1 grid size-10 shrink-0 place-items-center rounded-[0.875rem] bg-accent text-accent-ink transition-colors disabled:bg-hover disabled:text-faint"
             >

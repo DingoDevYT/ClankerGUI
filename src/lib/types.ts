@@ -151,6 +151,17 @@ export interface Message {
   startedAt?: number;
 }
 
+/** A message of yours that is being changed. Once it is sent, the chat goes on from there. */
+export interface Editing {
+  message: string;
+  /** Whether what Claude changed since is put back. */
+  files: boolean;
+  /** What was in the message box before. */
+  typed: Draft;
+  /** What was sent, until the chat is back there. */
+  sent?: Draft;
+}
+
 /** A picture, video or sound that a reply shows. */
 export interface Media {
   path: string;

@@ -18,6 +18,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `get_conversation` | `id` | `FetchedConversation`: includes a reply still being written, and the `seq` of the last batch in it. A chat in the cloud is read again as well; what is new follows as a `chat` event | yes |
 | `look_in_cloud` | | nothing; asks for news of the chats in the cloud, at most every 5 seconds. It also happens by itself every few minutes | yes |
 | `send_message` | `request: SendRequest` | nothing; starts a turn, or queues if one is running. With `parent` in its options, a new chat becomes a lane of that one | yes |
+| `edit_message` | `conversationId, messageId, draft, files: boolean` | nothing; takes the chat back to before that message of the owner's and goes on with the draft, which ends whatever the chat has going on. With `files`, what Claude changed since is put back first. If more than one answer goes, the chat as it was is kept, archived. A `chat` event with a later time tells everyone to read the chat again | yes |
 | `remove_queued` | `conversationId, itemId` | the `Draft` it was, to put back in the message box, or null if it is on its way already | yes |
 | `send_now` | `conversationId, itemId` | nothing; the running reply drops its current step and reads the queued message at once | yes |
 | `stop_message` | `conversationId` | nothing | yes |

@@ -232,7 +232,7 @@ impl Hub {
             if report { "A message here tells you once it is done." } else { "The user can follow it in the list, below this chat." }
         );
         let draft = Draft { text: prompt.into(), by: Some(By { chat: main.into(), report }), ..Default::default() };
-        self.start(state, Conversation { meta, messages: vec![] }, Some(draft));
+        self.start(state, Conversation { meta, messages: vec![] }, Some(draft), None);
         Ok(started)
     }
 

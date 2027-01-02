@@ -215,6 +215,8 @@ pub enum Resume {
     Own(String),
     /// The transcript of a chat that began in another app, which must be left as it is.
     Copy(String),
+    /// A copy of a session, or of a transcript, that ends at this entry.
+    Until { session: String, entry: String },
 }
 
 #[derive(Clone)]
@@ -452,6 +454,11 @@ pub trait Provider: Send + Sync {
     }
     /// Frees anything kept alive for a conversation that is being deleted.
     async fn release(&self, _conversation_id: &str) {}
+    /// Puts the files that were changed back to how they were when something was said. `prompt` is its entry
+    /// in the session of the request.
+    async fn restore_files(&self, _settings: &Settings, _request: &TurnRequest, _prompt: &str) -> Result<(), String> {
+        Err(format!("{} keeps no copies of files.", self.info().name))
+    }
     /// Called once at startup.
     fn on_outside(&self, _host: Outside) {}
     /// Called after that, to find whatever kept running while the app was closed.

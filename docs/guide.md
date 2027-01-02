@@ -15,6 +15,8 @@ What there is and where to find it. To get started, see [how to install it](inst
 - Paste or drop anything into the window: pictures, files, folders, long text.
 - Type **/** for commands and skills.
 - While Claude works, another message waits in the queue. **Send now** has Claude drop the step it is on and read it at once. **X** puts it back in the message box, so you can change it.
+- **Go back and change a message**: the pencil beside anything you sent puts it in the message box again. Once you send it, the chat goes on from there, and what came after it goes. Nothing happens before that, and **Esc** leaves it as it was. If more than one answer goes, the chat as it was is kept under **Archived**, and can go on by itself.
+- While you change a message, a switch can also **undo what Claude changed in files** since then. That covers what Claude edited itself, and not what its commands and helpers did. Your own edits to those files since then go too. It works from the first message sent with version 0.13 on.
 - When Claude wants to do something that needs a yes, the question shows above the message box. **Permissions** under the box decides how much each chat asks.
 - When Claude wants to know something from you, its questions show there too, one at a time, with answers to choose from. Pick one, write your own, or do both. **You decide** leaves it to Claude. What you answered stays in the chat. To be asked more often, say so: "ask me questions first".
 - Click a picture to see all of them, with the arrow keys to go through them and a button that finds the file in its folder.

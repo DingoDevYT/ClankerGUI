@@ -730,6 +730,10 @@ impl Server {
                 let SendRequest { conversation_id, draft, options } = arg(params, "request")?;
                 Ok(json!(hub.send(conversation_id, draft, Some(options), client.clone())?))
             }
+            "edit_message" => {
+                let (draft, files) = (arg(params, "draft")?, arg(params, "files")?);
+                Ok(json!(hub.edit(&text("conversationId")?, &text("messageId")?, draft, files, client.clone()).await?))
+            }
             "remove_queued" => Ok(json!(hub.remove_queued(&text("conversationId")?, &text("itemId")?))),
             "send_now" => Ok(json!(hub.send_now(&text("conversationId")?, &text("itemId")?))),
             "stop_job" => Ok(json!(hub.stop_job(&text("conversationId")?, &text("jobId")?).await?)),

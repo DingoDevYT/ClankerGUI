@@ -3,7 +3,7 @@ import { isPermissionGranted, requestPermission, sendNotification } from "@tauri
 import { create } from "zustand";
 import { accountOf } from "./accounts.ts";
 import { api, saveMedia } from "./api.ts";
-import { applyEvents, projectFolder } from "./conversation.ts";
+import { applyEvents, messageText, projectFolder } from "./conversation.ts";
 import { picturesToFetch } from "./files.ts";
 import { needs } from "./questions.ts";
 import { applyTheme } from "./theme.ts";
@@ -16,6 +16,7 @@ import type {
   ConversationMeta,
   Decision,
   Draft,
+  Editing,
   FetchedConversation,
   Media,
   Message,
@@ -64,6 +65,8 @@ interface AppState {
   /** Choices for the chat that starts with the next message. */
   fresh: ChatOptions;
   drafts: Record<string, Draft>;
+  /** The message that is being changed in a chat. */
+  editing: Record<string, Editing>;
   queues: Record<string, QueuedMessage[]>;
   runs: Record<string, RunState>;
   unread: Record<string, boolean>;
@@ -149,6 +152,7 @@ export const useApp = create<AppState>()(() => ({
   totalMemory: 0,
   fresh: { provider: "claude-cli", model: "default", effort: "default", mode: "manual", pace: "balanced", setup: null, cwd: null, account: null, parent: null },
   drafts: {},
+  editing: {},
   queues: {},
   runs: {},
   unread: {},
@@ -511,6 +515,7 @@ function forgetChat(id: string) {
     raw: omit(s.raw, id),
     queues: omit(s.queues, id),
     drafts: omit(s.drafts, id),
+    editing: omit(s.editing, id),
     unread: omit(s.unread, id),
     media: omit(s.media, id),
     background: omit(s.background, id),
@@ -575,11 +580,41 @@ const newId = () =>
     (Number(c) ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (Number(c) / 4)))).toString(16),
   );
 
+/** Puts a message you sent in the box again, to go on from there with something else. Nothing changes until that is sent. */
+export function startEditing(message: Message) {
+  const { activeId: id, editing } = get();
+  if (!id || editing[id]?.sent) return;
+  const typed = editing[id]?.typed ?? activeDraft(get());
+  set((s) => ({ editing: { ...s.editing, [id]: { message: message.id, files: false, typed } } }));
+  editDraft({ text: messageText(message), attachments: message.attachments ?? [] });
+}
+
+/** Leaves the message as it was, with the box as it was before. */
+export const stopEditing = (id: string) =>
+  set((s) => (s.editing[id] ? { editing: omit(s.editing, id), drafts: { ...s.drafts, [id]: s.editing[id].typed } } : s));
+
+export const putFilesBack = (id: string, files: boolean) => set((s) => ({ editing: { ...s.editing, [id]: { ...s.editing[id], files } } }));
+
+function submitEdit(id: string, draft: Draft) {
+  const { message, files, typed, sent } = get().editing[id];
+  if (sent) return;
+  set((s) => ({ editing: { ...s.editing, [id]: { message, files, typed, sent: draft } }, drafts: { ...s.drafts, [id]: typed } }));
+  api.editMessage(id, message, draft, files).then(
+    () => set((s) => ({ editing: omit(s.editing, id) })),
+    (error) => {
+      // The queue may have come back to the box in the meantime.
+      set((s) => ({ editing: { ...s.editing, [id]: { message, files, typed: s.drafts[id] ?? EMPTY } }, drafts: { ...s.drafts, [id]: draft } }));
+      report(error);
+    },
+  );
+}
+
 export function submitDraft() {
   const state = get();
   const { text, attachments } = activeDraft(state);
   const draft = { text: text.trim(), attachments };
   if (!draft.text && !attachments.length) return;
+  if (state.activeId && state.editing[state.activeId]) return submitEdit(state.activeId, draft);
   editDraft(EMPTY);
   const id = state.activeId ?? newId();
   const options = pickOptions(chatOptions(state));

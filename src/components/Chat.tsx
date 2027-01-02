@@ -1,7 +1,7 @@
 import { ArrowDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { activeChat, activeRun, goHome, startFresh, startSetUp, useApp } from "../lib/store";
+import { activeChat, activeRun, goHome, inCloud, startEditing, startFresh, startSetUp, useApp } from "../lib/store";
 import type { ChatOptions, Conversation, Draft } from "../lib/types";
 import { useLayout } from "../styles/runtime";
 import { ArchivedNotice } from "./Archive";
@@ -67,6 +67,8 @@ function Thread({ chat }: { chat: Conversation }) {
   const [away, setAway] = useState(false);
   const last = chat.messages.at(-1)!;
   const media = useApp((s) => s.media[chat.id]);
+  const fixed = useApp((s) => !!chat.archivedAt || inCloud(s, chat));
+  const edited = useApp((s) => chat.messages.findIndex((m) => m.id === s.editing[chat.id]?.message));
   const toBottom = () => {
     const box = scroller.current!;
     box.scrollTop = box.scrollHeight;
@@ -108,8 +110,11 @@ function Thread({ chat }: { chat: Conversation }) {
       <div className="relative min-h-0 flex-1">
         <div ref={scroller} data-part="messages" onScroll={onScroll} className="scroll-area h-full px-6 max-md:px-4">
           <div ref={content} data-part="column" className={`${COLUMN} flex flex-col gap-6 pt-5 pb-4`}>
-            {chat.messages.map((message) => (
-              <MessageView key={message.id} message={message} live={!!run && message === last} cwd={chat.cwd} media={media?.[message.id]} />
+            {chat.messages.map((message, i) => (
+              // What goes once the changed message is sent is dimmed.
+              <div key={message.id} className={edited >= 0 && i > edited ? "flex flex-col opacity-40" : "contents"}>
+                <MessageView message={message} live={!!run && message === last} cwd={chat.cwd} media={media?.[message.id]} onEdit={fixed || message.id === chat.id ? undefined : startEditing} />
+              </div>
             ))}
           </div>
         </div>

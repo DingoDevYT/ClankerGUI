@@ -288,6 +288,41 @@ test("options are kept per chat and remembered, except bypass", async () => {
   assert.equal(get().fresh.pace, "blitz");
 });
 
+test("a message that is changed takes the chat back once it is sent, and not before", async () => {
+  server.snapshot(snapshot({ chats: [meta("a")] }));
+  const opened = store.openChat("a");
+  await answer("get_conversation", chat("a", 0, user("u1"), reply("r1", "One"), user("u2"), reply("r2", "Two")));
+  await opened;
+  const box = () => get().drafts.a?.text;
+  store.editDraft({ text: "half a thought" });
+  const [first, , second] = get().open.a.messages;
+  store.startEditing(first);
+  assert.deepEqual([box(), get().editing.a.message], ["hi", "u1"]);
+  store.startEditing(second);
+  store.stopEditing("a");
+  assert.deepEqual([box(), get().editing.a], ["half a thought", undefined]);
+
+  store.startEditing(second);
+  store.editDraft({ text: "hello" });
+  store.putFilesBack("a", true);
+  store.submitDraft();
+  store.submitDraft();
+  assert.deepEqual(sent("edit_message").map((c) => c.params), [{ conversationId: "a", messageId: "u2", draft: { text: "hello", attachments: [] }, files: true }]);
+  assert.deepEqual([box(), sent("send_message").length], ["half a thought", 0]);
+  // What was queued comes back to the box while Claude stops.
+  server.event({ type: "queueReturned", id: "a", client: "me", draft: { text: "queued", attachments: [] } });
+  sent("edit_message")[0].reject("No copies.");
+  await settle();
+  assert.deepEqual([box(), get().problem, get().editing.a.files, get().editing.a.sent], ["hello", "No copies.", true, undefined]);
+
+  store.putFilesBack("a", false);
+  store.submitDraft();
+  server.event({ type: "chat", meta: meta("a", { updatedAt: 2 }) });
+  await answer("get_conversation", chat("a", 1, user("u1"), reply("r1", "One"), user("u3"), reply("r3")));
+  await answer("edit_message");
+  assert.deepEqual([said("a"), get().editing.a, box()], [["hi", "One", "hi", ""], undefined, "queued\n\nhalf a thought"]);
+});
+
 test("a new chat can be kept on one account from its first message", async () => {
   server.snapshot(snapshot());
   store.startFresh();

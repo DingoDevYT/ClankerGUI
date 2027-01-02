@@ -196,9 +196,14 @@ pub fn transcript_folders() -> Vec<PathBuf> {
     Finder::new().configs.iter().map(|config| config.join("projects")).collect()
 }
 
+/// The transcript of a session on this PC.
+pub fn transcript_of(cwd: &str, session_id: &str) -> Option<PathBuf> {
+    transcript(&Finder::new().configs, cwd, session_id)
+}
+
 /// When Claude last wrote to a chat, in milliseconds since 1970.
 pub fn last_written(cwd: &str, session_id: &str) -> Option<i64> {
-    let file = fs::metadata(transcript(&Finder::new().configs, cwd, session_id)?).ok()?;
+    let file = fs::metadata(transcript_of(cwd, session_id)?).ok()?;
     Some(file.modified().ok()?.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64)
 }
 
@@ -319,6 +324,36 @@ fn latest_branch(lines: &[Line]) -> Vec<&Line> {
     kept.map(|(_, line)| line).collect()
 }
 
+/// A place in a transcript to go back to, by the ids of its entries.
+#[derive(Debug, PartialEq)]
+pub struct Point {
+    pub prompt: String,
+    /// None when it is the first thing that was said.
+    pub before: Option<String>,
+}
+
+/// Finds something the owner said by its words. `later` is how often the same was said after it.
+pub fn find_prompt(transcript: &Path, said: &str, later: usize) -> Option<Point> {
+    let mut file = File::open(transcript).ok()?;
+    let lines = lines(&mut file).ok()?;
+    let wanted = clean(said);
+    // What the app told Claude along with the message stands before it.
+    let after_more = format!("\n\n{wanted}");
+    let shown = latest_branch(&lines);
+    let found = shown.iter().enumerate().rev().filter_map(|(place, line)| {
+        let mut bytes = vec![0; line.length];
+        file.seek(SeekFrom::Start(line.start)).and_then(|_| file.read_exact(&mut bytes)).ok()?;
+        let entry: Value = parse(&bytes).ok()?;
+        let content = words(&entry)?.0;
+        let blocks = content.as_array().into_iter().flatten().map(|block| &block["text"]).chain([content]);
+        let mut texts = blocks.filter_map(Value::as_str).map(clean);
+        let id = |key: &str| entry[key].as_str().map(String::from);
+        let before = if place == 0 { None } else { id("parentUuid") };
+        texts.any(|text| text == wanted || text.ends_with(&after_more)).then(|| Some(Point { prompt: id("uuid")?, before }))?
+    });
+    found.fuse().nth(later)
+}
+
 /// The messages of a chat, as ClankerGUI keeps them. Pictures the owner sent go into `folder`.
 pub fn messages(transcript: &Path, folder: &Path) -> Result<Vec<Value>, String> {
     File::open(transcript).and_then(|file| read(file, folder)).map_err(|e| format!("Could not read this chat from Claude Code: {e}"))
@@ -424,6 +459,7 @@ impl Steps {
         let mut events = vec![];
         for mut event in self.translator.tool_results(&result) {
             let ProviderEvent::ToolResult { id, output, is_error, media, .. } = &mut event else {
+                // The answers to a question, which go with it.
                 events.push(event);
                 continue;
             };
@@ -678,6 +714,35 @@ pub mod tests {
         // With a piece missing, nothing before it is left out.
         let gap = read(&write(&[said(1, 0, "Early"), said(3, 2, "Late")])).unwrap();
         assert_eq!(texts(&gap), ["user: Early", "user: Late"]);
+    }
+
+    #[test]
+    fn a_prompt_is_found_by_its_words() {
+        let id = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+        let brief = json!([{ "type": "text", "text": "<system-reminder>
+Pace
+</system-reminder>" }, { "type": "text", "text": "Goal: fish
+
+go on" }]);
+        let transcript = write(&[
+            line(1, 0, "attachment", json!({ "attachment": { "type": "hook" } })),
+            line(2, 1, "user", json!({ "message": { "content": brief } })),
+            wrote(3, 2, json!({ "type": "text", "text": "ok" })),
+            said(4, 3, "go on"),
+            wrote(5, 4, json!({ "type": "text", "text": "go on" })),
+            line(6, 5, "attachment", json!({ "attachment": { "type": "queued_command", "prompt": "and <system-reminder>x</system-reminder>this" } })),
+            // Said and taken back.
+            said(7, 5, "go on"),
+            said(8, 6, "go on"),
+        ]);
+        let point = |prompt: u32, before: Option<u32>| Some(Point { prompt: id(prompt), before: before.map(id) });
+        assert_eq!(find_prompt(&transcript, "go on", 0), point(8, Some(6)));
+        assert_eq!(find_prompt(&transcript, " go on ", 1), point(4, Some(3)));
+        assert_eq!(find_prompt(&transcript, "go on", 2), point(2, None));
+        assert_eq!(find_prompt(&transcript, "go on", 3), None);
+        assert_eq!(find_prompt(&transcript, "and this", 0), point(6, Some(5)));
+        assert_eq!(find_prompt(&transcript, "ok", 0), None);
+        assert_eq!(find_prompt(Path::new("nowhere"), "go on", 0), None);
     }
 
     #[test]
