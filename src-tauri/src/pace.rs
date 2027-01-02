@@ -96,14 +96,16 @@ pub fn apply(settings: &Settings, change: Option<(&str, &str, Option<u32>)>) {
 
 /// What Claude is told on top of its own instructions: how to work here, how hard to push,
 /// and last, so that they win, the user's own rules.
-pub fn instructions(settings: &Settings, pace: &str) -> String {
+/// On `bypass` nobody wants to be asked.
+pub fn instructions(settings: &Settings, pace: &str, bypass: bool) -> String {
     let working = include_str!("../prompts/working.md").trim();
+    let free = if bypass { include_str!("../prompts/bypass.md").trim() } else { "" };
     let pace = settings.paces.get(pace).prompt.trim();
     let house = match settings.house_prompt.trim() {
         "" => String::new(),
         rules => format!("The user's house rules, for every chat. Where they differ from the above, follow these:\n\n{rules}"),
     };
-    let parts = [working, pace, &house];
+    let parts = [working, free, pace, &house];
     parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
@@ -122,10 +124,12 @@ mod tests {
     #[test]
     fn a_pace_sets_both_the_words_and_the_limits() {
         let mut settings = Settings::default();
-        assert!(instructions(&settings, "quiet").ends_with(&settings.paces.quiet.prompt));
+        assert!(instructions(&settings, "quiet", false).ends_with(&settings.paces.quiet.prompt));
+        let free = |bypass| instructions(&settings, "quiet", bypass).contains("This chat is on bypass");
+        assert!(free(true) && !free(false));
         settings.house_prompt = " Use pnpm.\n".into();
         settings.total_cpu = 60;
-        let told = instructions(&settings, "blitz");
+        let told = instructions(&settings, "blitz", false);
         assert!(told.ends_with("\n\nUse pnpm.") && told.contains("\n\nPace: blitz.") && !told.contains("Pace: quiet."));
         assert_eq!(limits(&settings, "quiet", None), Limits { cpu: 20, memory: 50, total_cpu: 60, idle: true });
         assert_eq!(limits(&settings, "quiet", Some(35)), Limits { cpu: 35, memory: 50, total_cpu: 60, idle: true });

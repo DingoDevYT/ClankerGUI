@@ -623,6 +623,8 @@ fn result_error(result: &Value) -> Option<String> {
 }
 
 struct PendingPermission {
+    /// It asks because of a rule, such as the chat's setup, and not because Claude Code itself finds it risky.
+    by_rule: bool,
     tool: String,
     input: Value,
     suggestions: Vec<Value>,
@@ -959,15 +961,17 @@ impl Translator {
         };
         let input = request["input"].clone();
         let tool = request["tool_name"].as_str().unwrap_or_default().into();
-        self.pending.insert(id, PendingPermission { tool, input, suggestions });
+        let by_rule = request["decision_reason_type"] == "rule";
+        self.pending.insert(id, PendingPermission { by_rule, tool, input, suggestions });
         vec![event]
     }
 
-    /// Says yes to all that waits for it, once nothing has to be asked any more. A plan and a question are
-    /// more than that, and stay.
-    fn waive(&mut self) -> Vec<Value> {
+    /// Says yes to all that waits for it, once nothing has to be asked any more, or only to what a rule asks.
+    /// A plan and a question are more than that, and stay.
+    fn waive(&mut self, only_rules: bool) -> Vec<Value> {
         let own = ["ExitPlanMode", setup::QUESTIONS];
-        let waived: Vec<String> = self.pending.iter().filter(|(_, pending)| !own.contains(&pending.tool.as_str())).map(|(id, _)| id.clone()).collect();
+        let goes = |pending: &PendingPermission| !own.contains(&pending.tool.as_str()) && (pending.by_rule || !only_rules);
+        let waived: Vec<String> = self.pending.iter().filter(|(_, pending)| goes(pending)).map(|(id, _)| id.clone()).collect();
         let allow = |request_id| PermissionReply { request_id, decision: Decision::Allow, message: None, answers: BTreeMap::new() };
         waived.into_iter().filter_map(|id| self.permission_response(&allow(id))).collect()
     }
@@ -1199,7 +1203,7 @@ impl Sessions {
         let note = instructions.as_deref().filter(|_| session.told != instructions).map(pace::note);
         let brief = match resume {
             Some(_) => request.news.clone(),
-            None => request.setup.as_ref().and_then(|setup| setup.brief(&request.prompt)),
+            None => request.setup.as_ref().and_then(|setup| setup.brief(&request.prompt, request.mode == BYPASS)),
         };
         session.told = instructions;
         session.note_down(Some(&control.turn), fresh, true);
@@ -1278,7 +1282,7 @@ async fn drive(
                     continue;
                 }
                 Some(mut picked) = control.changes.recv() => {
-                    let waived = if picked.mode == BYPASS { translator.waive() } else { vec![] };
+                    let waived = if picked.mode == BYPASS { translator.waive(false) } else { vec![] };
                     bypass_later = picked.mode == BYPASS && session.launch.mode == AUTO && !translator.helpers.is_empty();
                     if bypass_later {
                         picked.mode = AUTO.into();
@@ -1291,6 +1295,11 @@ async fn drive(
                 }
                 _ = sleep(CAUGHT_UP), if session.unanswered.is_some() => {
                     session.unanswered.take().into_iter().flatten().for_each(|(_, call)| session.serve(&call));
+                    if session.launch.mode == BYPASS {
+                        for response in translator.waive(true) {
+                            session.send(response).await?;
+                        }
+                    }
                     continue;
                 }
                 _ = sleep_until(settle_at.unwrap_or_else(Instant::now)), if settle_at.is_some() => {
@@ -1402,11 +1411,14 @@ async fn drive(
             session.send(control_response("error", id, "error", json!("Not supported"))).await?;
         }
         let mut news = translator.translate(&message);
-        if bypass_later {
-            let waived = translator.waive();
+        // On bypass Claude still asks where a rule says so, such as "Ask" in the chat's setup, which bypass goes before.
+        // What was asked before the app started may have its answer already, and waits until that is known.
+        let bypass = session.launch.mode == BYPASS && session.unanswered.is_none();
+        if bypass_later || bypass {
+            let waived = translator.waive(!bypass_later);
             news.retain(|event| match event {
                 ProviderEvent::PermissionRequest { .. } => waived.is_empty(),
-                ProviderEvent::ModeChanged { .. } => false,
+                ProviderEvent::ModeChanged { .. } => !bypass_later,
                 _ => true,
             });
             for response in waived {
@@ -1444,7 +1456,7 @@ fn launch(settings: &Settings, request: &TurnRequest, servers: &[String]) -> Res
         pace: request.pace.clone(),
         limits: pace::limits(settings, &request.pace, own_cpu),
         own_cpu,
-        instructions: pace::instructions(settings, &request.pace),
+        instructions: pace::instructions(settings, &request.pace, request.mode == BYPASS),
         rules: [
             setup::flags(setup, servers),
             vec!["--add-dir".into(), request.pasted.to_string_lossy().into_owned()],
@@ -1941,6 +1953,18 @@ Rules
     }
 
     #[test]
+    fn bypass_goes_before_rules_that_ask_and_not_before_claude_codes_own_checks() {
+        let mut translator = Translator::default();
+        for (id, why) in [("push", "rule"), ("settings", "safetyCheck")] {
+            translator.translate(&json!({ "type": "control_request", "request_id": id, "request": {
+                "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": id }, "decision_reason_type": why } }));
+        }
+        let yes = |waived: Vec<Value>| waived.iter().map(|one| one["response"]["request_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(yes(translator.waive(true)), ["push"]);
+        assert_eq!(yes(translator.waive(false)), ["settings"]);
+    }
+
+    #[test]
     fn questions_go_back_with_what_was_answered() {
         let questions = json!([{ "question": "Which boat?", "options": [{ "label": "Red" }] }, { "question": "How big?", "options": [] }]);
         let answered = |decision, answers: &[(&str, &str)], message: Option<&str>| {
@@ -1948,7 +1972,7 @@ Rules
             translator.translate(&json!({ "type": "control_request", "request_id": "q", "request": {
                 "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": { "questions": questions } } }));
             // Nobody has to say yes any more, but somebody still has to answer.
-            assert!(translator.waive().is_empty());
+            assert!(translator.waive(false).is_empty());
             let answers = answers.iter().map(|(question, answer)| (question.to_string(), answer.to_string())).collect();
             let reply = PermissionReply { request_id: "q".into(), decision, message: message.map(String::from), answers };
             translator.permission_response(&reply).unwrap()["response"]["response"].clone()

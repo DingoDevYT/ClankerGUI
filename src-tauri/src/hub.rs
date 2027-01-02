@@ -1868,7 +1868,7 @@ impl Hub {
 /// What has to be said about a chat's setup along with this message: everything in a new session,
 /// and later on only what was changed since it was last told.
 fn news(chat: &Conversation, message: &str) -> Option<String> {
-    let brief = |message: &str| chat.meta.setup.as_ref().and_then(|setup| setup.brief(message));
+    let brief = |message: &str| chat.meta.setup.as_ref().and_then(|setup| setup.brief(message, chat.meta.mode == BYPASS));
     if chat.meta.session_id.is_none() {
         return brief(message);
     }

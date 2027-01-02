@@ -164,8 +164,8 @@ pub fn with_questions(flags: &[String]) -> Vec<String> {
 }
 
 impl ChatSetup {
-    /// What Claude is told before the chat's first message, if there is anything to tell.
-    pub fn brief(&self, message: &str) -> Option<String> {
+    /// What Claude is told before the chat's first message, if there is anything to tell. `bypass` goes before "Ask".
+    pub fn brief(&self, message: &str, bypass: bool) -> Option<String> {
         let list = |items: &[String]| items.iter().map(|item| format!("\n- {item}")).collect::<String>();
         let job = self.job.map(|job| match job {
             Job::Fix => {
@@ -205,8 +205,8 @@ impl ChatSetup {
             (self.can.edit == Leave::No).then(|| "Do not change any files, by any route.".into()),
             match self.can.publish {
                 Leave::No => Some("Do not push, publish, deploy, send or post anything online, by any route.".into()),
-                Leave::Ask => Some("Ask before you push, publish, deploy, send or post anything online.".into()),
-                Leave::Yes => None,
+                Leave::Ask if !bypass => Some("Ask before you push, publish, deploy, send or post anything online.".into()),
+                Leave::Ask | Leave::Yes => None,
             },
         ];
         let lines: Vec<String> = lines.into_iter().flatten().collect();
@@ -308,7 +308,9 @@ mod tests {
     #[test]
     fn the_brief_says_only_what_was_chosen() {
         let free = setup(Leave::Yes, Leave::Yes, Leave::Yes, Leave::Yes);
-        assert_eq!(free.brief("hi"), None);
+        assert_eq!(free.brief("hi", false), None);
+        let asks = setup(Leave::Yes, Leave::Yes, Leave::Yes, Leave::Ask);
+        assert!(asks.brief("hi", false).unwrap().starts_with("Ask before you push") && asks.brief("hi", true).is_none());
         let full = ChatSetup {
             job: Some(Job::Game),
             goal: " Rebuild the fishing HUD ".into(),
@@ -319,7 +321,7 @@ mod tests {
             ..free.clone()
         };
         // The goal is already the message when nothing else was typed.
-        let brief = full.brief("Rebuild the fishing HUD\n\nAttached:\n- a.png").unwrap();
+        let brief = full.brief("Rebuild the fishing HUD\n\nAttached:\n- a.png", true).unwrap();
         let (job, rest) = brief.split_once("\n\n").unwrap();
         assert!(job.starts_with("This chat is for game development. Get something playable early") && !job.contains("  "));
         assert_eq!(
@@ -329,7 +331,7 @@ mod tests {
              Skills picked for this chat. Load each one only once the work calls for it:\n- impeccable\n- short\n\n\
              Do not push, publish, deploy, send or post anything online, by any route."
         );
-        assert!(full.brief("Start with the bait icon").unwrap().contains("\n\nGoal: Rebuild the fishing HUD\n\n"));
+        assert!(full.brief("Start with the bait icon", false).unwrap().contains("\n\nGoal: Rebuild the fishing HUD\n\n"));
     }
 
     #[test]
