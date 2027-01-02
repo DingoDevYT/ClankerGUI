@@ -19,8 +19,8 @@ base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"
-tokio = { version = "1", features = ["process", "io-util", "net", "sync", "time", "rt", "macros"] }
-tokio-util = "0.7"
+tokio = { version = "1", features = ["process", "io-util", "fs", "net", "sync", "time", "rt", "macros"] }
+tokio-util = { version = "0.7", features = ["io"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Security", "Win32_System_DataExchange", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }

@@ -401,7 +401,7 @@ fn main() {
             let hub = context.app_handle().state::<Arc<Hub>>().inner().clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let range = request.headers().get(header::RANGE).and_then(|range| range.to_str().ok());
-                responder.respond(hub.shelf.serve(request.uri().path().trim_start_matches('/'), range, false));
+                responder.respond(hub.shelf.serve(request.uri().path().trim_start_matches('/'), range));
             });
         })
         .setup(|app| {

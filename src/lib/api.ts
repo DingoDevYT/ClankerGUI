@@ -25,6 +25,9 @@ const base64 = (bytes: ArrayBuffer) =>
 /** The address of a picture, video or sound the backend gave an id. */
 export const mediaUrl = (id: string) => (transport.remote ? "/media/" : "http://media.localhost/") + id;
 
+/** Saves it on the phone itself. */
+export const saveMedia = (id: string) => location.assign(`${mediaUrl(id.split("?")[0])}?keep`);
+
 export const api = {
   providerStatus: (provider: string) => call<ProviderStatus>("provider_status", { provider }),
   providerCatalog: (provider: string, cwd: string, account: string) => call<Catalog>("provider_catalog", { provider, cwd, account }),

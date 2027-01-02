@@ -45,7 +45,7 @@ Sessions that run in Claude's cloud, such as those from claude.ai/code, are in t
 - With more than one account, each account's sessions are listed. You do not have to change accounts to use them, and they use the plan of the account they belong to.
 - When Claude asks for permission over there, it can only be answered on claude.ai. The chat then says **Needs you**, with a button that opens the page.
 - **Stop** only ends the following here. Claude goes on in the cloud.
-- Files Claude sends you are listed in the chat. **Download** puts them in your Downloads folder, and pictures show by themselves. On the phone they can be saved there. Files over 35 MB are only on claude.ai; **Ask for smaller parts** writes a message that has Claude split them.
+- Files Claude sends you are listed in the chat. **Download** puts them in your Downloads folder, and pictures show by themselves. On the phone they are saved there. Files over 35 MB are only on claude.ai; **Ask for smaller parts** writes a message that has Claude split them.
 - Files cannot be sent to them from here, and new ones start on claude.ai/code.
 
 ## Accounts
@@ -88,6 +88,8 @@ The ring beside the account shows how much of the plan is used: the five hours o
 ## Your phone
 
 The Android app shows the same chats and does nearly everything the PC does, and tells you when a chat needs you. [How to install it](install.md#3-your-phone) says how to pair it. At home it uses your Wi-Fi; away from home it needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
+
+Pictures, video and sound in a chat have a button that saves them on the phone, in its Downloads folder. So do files that Claude hands over. The app keeps itself up to date.
 
 ## Keys
 

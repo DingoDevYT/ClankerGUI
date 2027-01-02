@@ -70,6 +70,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         network.watch()
+        Updates.schedule(this)
     }
 
     /** Asks at every address that could work right now, and why not if none does. Not for the main thread. */

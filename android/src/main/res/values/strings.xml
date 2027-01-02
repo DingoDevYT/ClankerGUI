@@ -36,7 +36,9 @@
 
     <string name="phone_shortcut">Alerts and pairing</string>
     <string name="phone_title">On this phone</string>
-    <string name="phone">Paired with your PC at %1$s</string>
+    <string name="phone">Paired with your PC at %1$s.
+
+Version %2$s. New ones come by themselves.</string>
     <string name="alerts">Alerts in the background</string>
     <string name="unlimited">Don\'t let Android pause alerts</string>
     <string name="other_pc">Pair with another PC</string>
@@ -66,5 +68,8 @@
     <string name="finished">Finished</string>
     <string name="failed">Something went wrong</string>
     <string name="gone">No longer working. Open it to see how it went.</string>
+    <string name="channel_updates">New versions</string>
+    <string name="update_ready">A new ClankerGUI is ready</string>
+    <string name="update_tap">Tap to install it. Your pairing stays.</string>
     <string name="saving">Saving %1$s to Downloads</string>
 </resources>

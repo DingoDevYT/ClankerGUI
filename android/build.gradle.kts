@@ -14,8 +14,8 @@ android {
         applicationId = "com.clankergui.phone"
         minSdk = 29
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 5
+        versionName = "1.4"
     }
     signingConfigs {
         create("release") {

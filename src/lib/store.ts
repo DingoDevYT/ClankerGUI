@@ -2,7 +2,7 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { accountOf } from "./accounts.ts";
-import { api, mediaUrl } from "./api.ts";
+import { api, saveMedia } from "./api.ts";
 import { applyEvents, projectFolder } from "./conversation.ts";
 import { picturesToFetch } from "./files.ts";
 import { applyTheme } from "./theme.ts";
@@ -469,7 +469,7 @@ export function findPlaces(chat: string, files: SentFile[]) {
 export async function keepOnPhone(chat: string, file: SentFile, place?: string | null) {
   if (!place) await fetchFiles(chat, [file], "downloads");
   const path = place || (file.id && get().places[file.id]);
-  if (path) await api.keepFile(path).then((id) => location.assign(`${mediaUrl(id)}?keep`), report);
+  if (path) await api.keepFile(path).then(saveMedia, report);
 }
 
 const fetchQuietly = (id: string) => fetchChat(id).catch((error) => console.warn("Could not load a chat", error));

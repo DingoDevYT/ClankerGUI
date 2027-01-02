@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     future::ready,
     net::{IpAddr, Ipv4Addr},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -41,13 +42,14 @@ use tokio::{
     task::{JoinHandle, spawn_blocking},
     time::{Instant, interval, sleep, timeout},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{io::ReaderStream, sync::CancellationToken};
 use windows_sys::Win32::NetworkManagement::IpHelper::SendARP;
 
 use crate::{
     PREVIEW_CONNECTIONS, PREVIEW_CSP,
     conversation::{has_attachment, has_change},
     hub::{Client, FRESH, Hub, SendRequest},
+    media::keep_as,
     read_text,
     store::{Device, RemoteChoice},
     styles::{ADDON_HEADERS, Styles},
@@ -504,11 +506,26 @@ async fn addon(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Res
     }
 }
 
+/// A file to be saved. It goes out as it is read, because a long video would not fit in memory.
+async fn keep(path: Option<PathBuf>) -> Option<Response> {
+    let path = path?;
+    let file = tokio::fs::File::open(&path).await.ok()?;
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+        (header::CONTENT_LENGTH, file.metadata().await.ok()?.len().to_string()),
+        (header::CONTENT_DISPOSITION, keep_as(&path)?),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+    ];
+    Some((headers, Body::from_stream(ReaderStream::new(file))).into_response())
+}
+
 /// The id is as good as a key: only a signed-in phone is told it.
 async fn media(State(server): State<Arc<Server>>, Path(id): Path<String>, headers: HeaderMap, uri: Uri) -> Response {
-    let keep = uri.query() == Some("keep");
+    if uri.query() == Some("keep") {
+        return keep(server.hub.shelf.find(&id)).await.unwrap_or_else(|| StatusCode::NOT_FOUND.into_response());
+    }
     let range = headers.get(header::RANGE).and_then(|range| range.to_str().ok()).map(String::from);
-    let read = spawn_blocking(move || server.hub.shelf.serve(&id, range.as_deref(), keep)).await;
+    let read = spawn_blocking(move || server.hub.shelf.serve(&id, range.as_deref())).await;
     read.map_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response(), |file| file.map(Body::from))
 }
 
@@ -1055,7 +1072,12 @@ mod tests {
         let host = format!("Host: {}\r\n", server.hosts[0]);
         let picture = http(&server, &format!("GET /media/{}", id.as_str().unwrap()), &host, "").await;
         assert!(picture.starts_with("HTTP/1.1 200") && picture.contains("image/png"), "{picture}");
-        assert!(http(&server, "GET /media/guess", &host, "").await.starts_with("HTTP/1.1 404"));
+        // What shows can be saved too.
+        let saved = http(&server, &format!("GET /media/{}?keep", id.as_str().unwrap().split_once('?').unwrap().0), &host, "").await;
+        assert!(saved.starts_with("HTTP/1.1 200") && saved.contains("attachment; filename*=UTF-8''shown.png"), "{saved}");
+        for guess in ["GET /media/guess", "GET /media/guess?keep"] {
+            assert!(http(&server, guess, &host, "").await.starts_with("HTTP/1.1 404"));
+        }
         let around = json!({ "path": folder.join("x").join("..").join("page.html") });
         for refused in [file("secret.txt"), file("shown.png"), file("PAGE.html"), around, json!({ "path": "C:/Windows/win.ini" })] {
             assert!(call(&mut phone, "read_text_file", refused.clone()).await.is_err(), "{refused}");

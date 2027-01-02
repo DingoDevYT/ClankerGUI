@@ -1,6 +1,6 @@
-import { ChevronLeft, ChevronRight, FolderOpen, Maximize2, MessageSquare, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, FolderOpen, Maximize2, MessageSquare, X } from "lucide-react";
 import { type KeyboardEvent, type MouseEvent, useEffect, useRef, useState } from "react";
-import { api, mediaUrl } from "../lib/api";
+import { api, mediaUrl, saveMedia } from "../lib/api";
 import { plainName } from "../lib/media";
 import { showFolder } from "../lib/platform";
 import { useApp } from "../lib/store";
@@ -41,11 +41,17 @@ function Video({ file, height, autoPlay }: { file: File; height: string; autoPla
   );
 }
 
+const SAVE = "Save on this device";
+
 function Sound({ file }: { file: File }) {
+  const remote = useApp((s) => s.remote);
   const name = plainName(file.path);
   return (
     <div className="flex w-80 max-w-full flex-col gap-1.5 rounded-2xl bg-surface p-3">
-      <span className="truncate text-[0.8125rem] text-muted">{name}</span>
+      <span className="flex items-center gap-1">
+        <span className="min-w-0 flex-1 truncate text-[0.8125rem] text-muted">{name}</span>
+        {remote && <IconButton icon={Download} label={SAVE} onClick={() => saveMedia(file.id)} />}
+      </span>
       <audio src={mediaUrl(file.id)} controls preload="metadata" title={name} aria-label={name} data-file={file.path} className="h-9 w-full" />
     </div>
   );
@@ -103,7 +109,11 @@ export function Viewer<T extends File>({ files, start, onClose, onShow }: Viewer
           <span title={file.path} className="min-w-0 truncate pr-2">{name}</span>
           {files.length > 1 && <span role="status" className="shrink-0 pr-2 text-muted tabular-nums">{at + 1} / {files.length}</span>}
           {onShow && <IconButton icon={MessageSquare} label="Show in the chat" onClick={() => onShow(file)} />}
-          {!remote && <IconButton icon={FolderOpen} label="Show in folder" onClick={() => showFolder(file.path)} />}
+          {remote ? (
+            <IconButton icon={Download} label={SAVE} onClick={() => saveMedia(file.id)} />
+          ) : (
+            <IconButton icon={FolderOpen} label="Show in folder" onClick={() => showFolder(file.path)} />
+          )}
           <IconButton icon={X} label="Close" onClick={() => dialog.current!.close()} />
         </div>
       </div>
@@ -167,7 +177,11 @@ export function Gallery({ files, all = files, small }: GalleryProps) {
                   <Icon of={Maximize2} />
                 </button>
               )}
-              {!remote && (
+              {remote ? (
+                <button type="button" aria-label={SAVE} title={SAVE} onClick={() => saveMedia(file.id)} className={ACTION}>
+                  <Icon of={Download} />
+                </button>
+              ) : (
                 <button type="button" aria-label="Show in folder" title="Show in folder" onClick={() => showFolder(file.path)} className={ACTION}>
                   <Icon of={FolderOpen} />
                 </button>

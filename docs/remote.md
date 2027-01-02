@@ -80,7 +80,7 @@ Claude Code answers for these with its own sign-in, through the control requests
 - No valid sign-in within five seconds closes with 4408, which means try again. Only 4401 means the token is dead.
 - The phone app's background service signs in with `{"token", "alerts": true}`. That socket gets the snapshot, chats, queues, the start and end of turns and permission events, and nothing else. It does not count as somewhere to return a draft. While it runs, the page inside the app closes its own socket whenever it is hidden.
 - `#chat=<id>` in the address opens that chat; tapping an alert in the phone app leads there.
-- `GET /media/<id>` serves a picture, video or sound, whole or in ranges. With `?keep` it is any file Claude handed over, to be saved. Ids are random, and only signed-in phones are told them.
+- `GET /media/<id>` serves a picture, video or sound, whole or in ranges. With `?keep` it is saved instead of shown, and can also be any file Claude handed over. Ids are random, and only signed-in phones are told them.
 - `GET /health` answers `{"app": "clankergui"}` without signing in.
 - Pairing codes are 128-bit, single use, last five minutes and die after ten wrong tries. Device tokens are 256-bit; only their SHA-256 is stored. Revoking a device drops its socket at once.
 - The `Host` header must be the served address, and `Origin` must match it, so other web pages cannot reach it.

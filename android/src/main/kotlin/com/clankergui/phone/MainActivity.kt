@@ -464,7 +464,7 @@ class MainActivity : Activity() {
         show(
             R.drawable.clank,
             R.string.phone_title,
-            getString(R.string.phone, paired.pcs.joinToString(" and ", transform = Pc::address)),
+            getString(R.string.phone, paired.pcs.joinToString(" and ", transform = Pc::address), packageManager.getPackageInfo(packageName, 0).versionName),
             Choice(R.string.done) { goTo(Place.CHATS) },
             unlimited.takeIf { limited && app.alerts },
             Choice(R.string.other_pc) { goTo(Place.PAIR) },

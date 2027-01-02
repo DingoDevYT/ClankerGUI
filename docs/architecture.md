@@ -113,7 +113,7 @@ Claude Code's own transcripts stay where it keeps them.
 
 | File | What it holds |
 | --- | --- |
-| `android` | The phone app: finding the PC, pairing, alerts with "Allow once", and the interface itself |
+| `android` | The phone app: finding the PC, pairing, alerts with "Allow once", updating itself, and the interface itself |
 | `fixtures/events.json` | How events change a message, for the tests of both languages |
 | `scripts/release.mjs` | Publishes a new version |
 | `scripts/check-install.ps1` | Installs the published version on a clean Windows, looks whether it opens, and removes it again |

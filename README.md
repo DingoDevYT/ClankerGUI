@@ -2,7 +2,9 @@
 
 **Claude Code in a window of its own.** A free, open source desktop app for Windows that runs many Claude Code chats at once, shows you everything they do, and lets you answer them from your phone.
 
-<!-- trailer -->
+[![The ClankerGUI trailer. It opens with sound](docs/trailer.webp)](docs/trailer.mp4)
+
+[Watch the trailer with sound](docs/trailer.mp4), 65 seconds.
 
 **[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** · [Download for Android](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk) · [How to install](docs/install.md) · [How to use it](docs/guide.md) · [Make it yours](docs/styles.md)
 
@@ -30,7 +32,12 @@
 - More than one Claude account, one click apart. Keep a chat on one of them if you like.
 - Your chats from the Claude app and the terminal are there already. Pin them, archive them, give them a name, an icon and a colour.
 
-![A chat in ClankerGUI, with helpers on the conveyor above the message box](docs/desktop.png)
+![A chat with three lanes beside it, and four helpers on the conveyor above the message box](docs/desktop.png)
+
+<p>
+  <img src="docs/phone.png" width="23%" alt="The phone: two chats at work, and one that asks whether it may run a command">
+  <img src="docs/morning.png" width="74%" alt="The report after a night: what got done, and what still needs an answer">
+</p>
 
 ## Install it
 
@@ -76,7 +83,7 @@ For Android 10 or newer. The PC does the work, so it has to be on.
 
 ## Update it, or remove it
 
-- **Update**: **Update now** shows up by itself when there is a new version. Your chats stay, and keep working meanwhile.
+- **Update**: **Update now** shows up by itself when there is a new version. Your chats stay, and keep working meanwhile. The phone app updates itself.
 - **Remove**: Windows **Settings → Apps → ClankerGUI → Uninstall**. Your chats stay on the PC unless you tick **Delete the application data**. Claude Code is left alone.
 
 ## If something is in the way
@@ -94,7 +101,7 @@ Anything else: [open an issue](https://github.com/DingoDevYT/ClankerGUI/issues/n
 
 ## What it does with your data
 
-Chats and settings are kept on your PC. ClankerGUI has no account, no server and no tracking; all it does online by itself is ask GitHub whether there is a new version. Claude Code sends your messages to Anthropic, as it does in the terminal. The phone talks to your PC and to nobody else. [Who sees what](docs/guide.md#who-sees-what), for when an account is shared.
+Chats and settings are kept on your PC. ClankerGUI has no account, no server and no tracking; all it does online by itself is ask GitHub whether there is a new version. Claude Code sends your messages to Anthropic, as it does in the terminal. The phone talks to your PC, and asks GitHub for new versions as well. [Who sees what](docs/guide.md#who-sees-what), for when an account is shared.
 
 ## Change it
 

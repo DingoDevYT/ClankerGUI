@@ -87,7 +87,9 @@ There is a second way, without our app: **Control from phone** in a chat's **⋯
 
 ClankerGUI looks for a new version by itself and shows **Update now** when there is one. One click downloads it, installs it and opens it again, which takes a few seconds. Chats that are working carry on meanwhile. Every update is signed, and ClankerGUI refuses one that is not from the same source as itself.
 
-To look right now: **Settings → General → Check for updates**. The phone app does not update itself: open the newest APK over the old one, and the pairing stays.
+To look right now: **Settings → General → Check for updates**.
+
+The phone app keeps itself up to date as well, from version 1.3 on. It looks twice a day, and installs a new version while you are not using it; the pairing stays. Android may want a yes for that, and then a notification asks for it. If you have an older one, open the [newest APK](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk) over it once. Which version it is stands under **Alerts and pairing**: hold the app's icon to get there.
 
 ## Removing it
 

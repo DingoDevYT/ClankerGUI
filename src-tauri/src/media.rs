@@ -88,16 +88,25 @@ impl Shelf {
         Some(id)
     }
 
-    /// `keep` has a browser save the file instead of showing it.
-    pub fn serve(&self, id: &str, range: Option<&str>, keep: bool) -> Response<Vec<u8>> {
-        let path = self.0.lock().unwrap().by_id.get(id).cloned();
-        path.and_then(|path| read(&path, range, keep)).unwrap_or_else(|| {
+    pub fn find(&self, id: &str) -> Option<PathBuf> {
+        self.0.lock().unwrap().by_id.get(id).cloned()
+    }
+
+    pub fn serve(&self, id: &str, range: Option<&str>) -> Response<Vec<u8>> {
+        self.find(id).and_then(|path| read(&path, range)).unwrap_or_else(|| {
             Response::builder().status(StatusCode::NOT_FOUND).body(vec![]).expect("a plain status is valid")
         })
     }
 }
 
-fn read(path: &Path, range: Option<&str>, keep: bool) -> Option<Response<Vec<u8>>> {
+/// Has a browser save a file under its own name instead of showing it.
+pub fn keep_as(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?.bytes();
+    let name: String = name.map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { char::from(b).into() } else { format!("%{b:02X}") }).collect();
+    Some(format!("attachment; filename*=UTF-8''{name}"))
+}
+
+fn read(path: &Path, range: Option<&str>) -> Option<Response<Vec<u8>>> {
     let mut file = File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     let piece = range.map(|range| parse_range(range, size));
@@ -114,15 +123,11 @@ fn read(path: &Path, range: Option<&str>, keep: bool) -> Option<Response<Vec<u8>
     file.seek(SeekFrom::Start(first)).ok()?;
     file.take(if size == 0 { 0 } else { last - first + 1 }).read_to_end(&mut bytes).ok()?;
     let mut response = Response::builder()
-        .header(header::CONTENT_TYPE, if keep { "application/octet-stream" } else { kind(path)?.1 })
+        .header(header::CONTENT_TYPE, kind(path)?.1)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         .header(header::CONTENT_SECURITY_POLICY, POLICY)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
-    if keep {
-        let name: String = path.file_name()?.to_str()?.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { char::from(b).into() } else { format!("%{b:02X}") }).collect();
-        response = response.header(header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{name}"));
-    }
     if range.is_some() {
         response = response
             .status(StatusCode::PARTIAL_CONTENT)
@@ -436,7 +441,7 @@ mod tests {
         assert_eq!(shelf.put(&path).unwrap(), id);
         let id = id.split_once('?').unwrap().0;
         let get = |range| {
-            let response = shelf.serve(id, range, false);
+            let response = shelf.serve(id, range);
             let part = response.headers().get(header::CONTENT_RANGE).map(|v| v.to_str().unwrap().to_string());
             (response.status().as_u16(), part, String::from_utf8(response.into_body()).unwrap())
         };
@@ -446,15 +451,14 @@ mod tests {
         assert_eq!(get(Some("bytes=7-")), (206, part("bytes 7-9/10"), "789".into()));
         assert_eq!(get(Some("bytes=-2")), (206, part("bytes 8-9/10"), "89".into()));
         assert_eq!(get(Some("bytes=20-")).0, 416);
-        assert_eq!(shelf.serve("guess", None, false).status(), 404);
+        assert_eq!(shelf.serve("guess", None).status(), 404);
         // Any file can be offered to keep, but only that way.
         let notes = std::env::temp_dir().join(format!("clankergui é {}.7z.001", random::<8>()));
         fs::write(&notes, "part").unwrap();
         let id = shelf.offer(&notes).unwrap();
-        let kept = shelf.serve(&id, None, true);
-        let name = kept.headers()[header::CONTENT_DISPOSITION].to_str().unwrap().to_string();
+        let name = keep_as(&shelf.find(&id).unwrap()).unwrap();
         assert!(name.starts_with("attachment; filename*=UTF-8''clankergui%20%C3%A9%20") && name.ends_with(".7z.001"));
-        assert_eq!((kept.body().as_slice(), shelf.serve(&id, None, false).status().as_u16()), (&b"part"[..], 404));
+        assert_eq!(shelf.serve(&id, None).status().as_u16(), 404);
         fs::remove_file(notes).unwrap();
         fs::write(folder.join("notes.txt"), "x").unwrap();
         assert!(shelf.put(&folder.join("notes.txt")).is_none());
