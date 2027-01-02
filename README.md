@@ -2,9 +2,9 @@
 
 **Claude Code in a window of its own.** A free, open source desktop app for Windows that runs many Claude Code chats at once, shows you everything they do, and lets you answer them from your phone.
 
-[![The ClankerGUI trailer. It opens with sound](docs/trailer.webp)](docs/trailer.mp4)
+[![The ClankerGUI trailer. It opens with sound](docs/trailer.webp)](https://cdn.jsdelivr.net/gh/DingoDevYT/ClankerGUI@main/docs/trailer.mp4)
 
-[Watch the trailer with sound](docs/trailer.mp4), 65 seconds.
+[Watch the trailer with sound](https://cdn.jsdelivr.net/gh/DingoDevYT/ClankerGUI@main/docs/trailer.mp4), 65 seconds.
 
 **[Download for Windows](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI-Setup.exe)** · [Download for Android](https://github.com/DingoDevYT/ClankerGUI/releases/latest/download/ClankerGUI.apk) · [How to install](docs/install.md) · [How to use it](docs/guide.md) · [Make it yours](docs/styles.md)
 
