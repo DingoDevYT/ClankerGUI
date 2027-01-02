@@ -1,4 +1,4 @@
-import { TINT_COUNT, tintColor } from "../mascot/engine";
+import { TINT_COUNT } from "../mascot/engine";
 import type { FormName } from "../mascot/forms";
 import { needs, QUESTIONS } from "./questions";
 import { restingForm } from "./setup";
@@ -73,9 +73,6 @@ export function currentParts(messages: Message[] = [], run?: RunState): Part[] {
 
 /** Helpers still at work. */
 export const countHelpers = (parts: Part[]) => parts.filter((p) => p.type === "tool" && p.helper && !p.helper.endedAt).length;
-
-/** Null for chats without a folder, which stay grey. */
-export const projectColor = (cwd: string | null) => (cwd ? tintColor(tintFor(cwd.toLowerCase())) : null);
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

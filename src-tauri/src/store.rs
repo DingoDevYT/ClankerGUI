@@ -131,6 +131,26 @@ pub struct Conversation {
     pub messages: Vec<Value>,
 }
 
+/// A folder the owner made in the list of chats. It has nothing to do with where a chat works.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    /// Its colour; None leaves it to the interface.
+    pub tint: Option<u8>,
+}
+
+/// How the owner arranged the list of chats.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Arrangement {
+    pub folders: Vec<Folder>,
+    /// Every chat that has a place, from top to bottom. Those that are not in it are newer, and come first.
+    pub order: Vec<String>,
+    /// The folder of each chat that is in one.
+    pub places: BTreeMap<String, String>,
+}
+
 /// Where a chat came from that began in another app.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Origin {
@@ -238,6 +258,7 @@ impl Store {
                  last_seen_at INTEGER
              );
              CREATE TABLE IF NOT EXISTS closing (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS arrangement (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS schedules (chat TEXT PRIMARY KEY, json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS fetched (file TEXT PRIMARY KEY, path TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS origins (
@@ -454,6 +475,17 @@ impl Store {
     pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
         let json = serde_json::to_string(settings).map_err(text)?;
         self.run("INSERT OR REPLACE INTO settings (id, json) VALUES (1, ?1)", [json])
+    }
+
+    pub fn arrangement(&self) -> Result<Arrangement, String> {
+        let db = self.0.lock().unwrap();
+        let json: Option<String> = db.query_row("SELECT json FROM arrangement", [], |row| row.get(0)).optional().map_err(text)?;
+        json.map_or(Ok(Arrangement::default()), |json| serde_json::from_str(&json).map_err(text))
+    }
+
+    pub fn save_arrangement(&self, arrangement: &Arrangement) -> Result<(), String> {
+        let json = serde_json::to_string(arrangement).map_err(text)?;
+        self.run("INSERT OR REPLACE INTO arrangement (id, json) VALUES (1, ?1)", [json])
     }
 
     /// What the app noted for its next start.

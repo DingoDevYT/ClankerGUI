@@ -77,11 +77,10 @@ Write them as `#rrggbb`. **Always set both `dark` and `light`**: the owner switc
 
 | Name | What it does | Values | Normally |
 | --- | --- | --- | --- |
-| `sidebar` | How the list of chats looks | `"tinted"`: each project on a wash of its own colour; `"flat"`: one plain surface; `"rail"`: a narrow strip that opens under the pointer | `"tinted"` |
+| `sidebar` | How the list of chats looks | `"tinted"`: each folder on a wash of its own colour; `"flat"`: one plain surface; `"rail"`: a narrow strip that opens under the pointer | `"tinted"` |
 | `sidebarSide` | Where the sidebar is on a wide window | `"left"`; `"right"` | `"left"` |
 | `sidebarWidth` | How wide the sidebar is | number from 200 to 360, in pixels | `288` |
 | `newChat` | The New chat button | `"button"`: a big button in the accent colour; `"row"`: a plain row like the chats | `"button"` |
-| `chats` | How chats are grouped | `"projects"`: by project folder; `"recent"`: one list, newest first | `"projects"` |
 | `chatIcons` | What stands in front of a chat's name | `"clank"`: Clank, showing what it is doing; `"dot"`: a dot, only while it works or has news; `"none"`: nothing | `"clank"` |
 | `usage` | How much of the plan is used, at the bottom of the sidebar, unless the owner picked a look for it themselves | `"ring"`: a ring that fills up, with the number in it; `"bar"`: a short bar with the number beside it; `"number"`: only the number; `"off"`: nothing | `"ring"` |
 | `modelPicker` | Where the model is chosen | `"box"`: in the message box; `"header"`: at the top left, above the chat | `"box"` |
@@ -172,7 +171,8 @@ Plain CSS that only reaches the app itself. Hold on to the names in the table be
 | `home-button` | The app's name in that row |
 | `new-chat` | The New chat button |
 | `chats` | The list of chats |
-| `project` | One project's chats |
+| `new-folder` | The New folder button beside it |
+| `project` | A folder the owner made, or another part of the list, such as Pinned |
 | `project-name` | Its name |
 | `chat` | One chat in the list; [data-on] is the open one, [data-running] one at work |
 | `chat-title` | That chat's name |

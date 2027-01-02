@@ -59,7 +59,6 @@
     "sidebarSide": "right",
     "sidebarWidth": 296,
     "newChat": "button",
-    "chats": "projects",
     "chatIcons": "clank",
     "home": "workshop",
     "question": "What are we making, {name}?",

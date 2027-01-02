@@ -1,5 +1,5 @@
-import { Ellipsis, FileDown, FileUp, Folder, FolderOpen, Palette, Plus, Trash2 } from "lucide-react";
-import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { Ellipsis, FileDown, FileUp, Folder, FolderOpen, Plus, Trash2 } from "lucide-react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { fileName, recentFolders } from "../lib/conversation";
 import { openLink, showFolder } from "../lib/platform";
@@ -186,44 +186,6 @@ export function StylePicker() {
           <Card key={entry.id} entry={entry} />
         ))}
       </div>
-    </>
-  );
-}
-
-/** Opens a project's menu with a right click, or by holding a finger on its name. */
-export function openProjectMenu(event: MouseEvent<HTMLElement>) {
-  const menu = event.currentTarget.querySelector<HTMLElement>("[popover]");
-  if (!menu) return;
-  event.preventDefault();
-  menu.showPopover();
-}
-
-/** In the sidebar, beside a project's name: which style its chats open in. */
-export function ProjectStyleMenu({ cwd, name }: { cwd: string; name: string }) {
-  return (
-    <Menu
-      label={`Style for ${name}`}
-      place="bottom span-right"
-      width="w-60"
-      triggerClass="project-name absolute right-9 grid size-8 place-items-center rounded-lg opacity-0 hover:bg-fg/10 focus-visible:opacity-100 group-hover:opacity-100 aria-expanded:opacity-100 pointer-coarse:hidden"
-      trigger={<Icon of={Palette} size={15} />}
-    >
-      <ProjectStyles cwd={cwd} name={name} />
-    </Menu>
-  );
-}
-
-function ProjectStyles({ cwd, name }: { cwd: string; name: string }) {
-  const entries = useEntries();
-  const key = folderKey(cwd);
-  const chosen = useApp((s) => s.settings.projectStyles[key]);
-  return (
-    <>
-      <MenuLabel>Style for {name}</MenuLabel>
-      <MenuItem name="Same as everywhere" checked={!chosen} onSelect={() => useStyle("", key).catch(fail)} />
-      {entries.filter((e) => e.manifest).map((e) => (
-        <MenuItem key={e.id} name={e.name} checked={chosen === e.id} onSelect={() => useStyle(e.id, key).catch(fail)} />
-      ))}
     </>
   );
 }

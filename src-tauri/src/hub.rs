@@ -37,7 +37,7 @@ use crate::{
         claude_past::{self, Past},
     },
     setup::{CHANGED, Can, ChatSetup, Leave, usual},
-    store::{Conversation, ConversationMeta, Device, Origin, Settings, Store},
+    store::{Arrangement, Conversation, ConversationMeta, Device, Origin, Settings, Store},
     util::{downloads, now_ms, random, uuid},
 };
 
@@ -55,6 +55,8 @@ const CARRY_ON: &str = "ClankerGUI was updated, which cut you off in the middle 
 /// Replies that can still gain media: the one being written, and those a message was sent into.
 const LATEST: usize = 3;
 const MAX_ICON: usize = 20;
+const MAX_FOLDERS: usize = 200;
+const MAX_FOLDER_NAME: usize = 60;
 /// How often to look for news from the cloud: while a chat over there is at work, and otherwise.
 const LOOK_SOON: Duration = Duration::from_secs(30);
 const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
@@ -179,6 +181,7 @@ pub struct Snapshot {
     settings: Settings,
     providers: Vec<ProviderInfo>,
     chats: Vec<ConversationMeta>,
+    arrangement: Arrangement,
     runs: HashMap<String, RunState>,
     queues: HashMap<String, Vec<QueuedMessage>>,
     overnight: Option<Value>,
@@ -206,6 +209,7 @@ pub enum ServerEvent {
     Queue { id: String, items: Vec<QueuedMessage> },
     QueueReturned { id: String, client: String, draft: Draft },
     Settings { settings: Settings },
+    Arrangement { arrangement: Arrangement },
     Overnight { state: Option<Value> },
     Usage { account: String, usage: Vec<UsageWindow> },
     Report { report: Value },
@@ -276,6 +280,7 @@ impl Link {
                     }
                     ServerEvent::QueueReturned { .. }
                     | ServerEvent::Settings { .. }
+                    | ServerEvent::Arrangement { .. }
                     | ServerEvent::Overnight { .. }
                     | ServerEvent::Usage { .. }
                     | ServerEvent::Background { .. }
@@ -550,6 +555,7 @@ impl Hub {
             settings: self.store.settings()?,
             providers: self.registry.all().iter().map(|p| p.info()).collect(),
             chats: self.store.list()?,
+            arrangement: self.store.arrangement()?,
             runs: state.runs.iter().map(|(id, run)| (id.clone(), run.state.clone())).collect(),
             queues: state.queues.clone(),
             overnight: state.overnight.clone(),
@@ -767,6 +773,26 @@ impl Hub {
             meta.pinned = pinned;
             Ok(())
         })
+    }
+
+    /// Keeps how the list of chats is arranged, without what is gone by now.
+    pub fn arrange(&self, mut arrangement: Arrangement) -> Result<(), String> {
+        let state = &mut *self.state.lock().unwrap();
+        let chats: HashSet<String> = self.store.list()?.into_iter().map(|chat| chat.id).collect();
+        let Arrangement { folders, order, places } = &mut arrangement;
+        folders.truncate(MAX_FOLDERS);
+        for folder in &mut *folders {
+            folder.name = folder.name.trim().chars().take(MAX_FOLDER_NAME).collect();
+            if folder.name.is_empty() {
+                return Err("A folder needs a name.".into());
+            }
+        }
+        let mut seen = HashSet::new();
+        order.retain(|id| chats.contains(id) && seen.insert(id.clone()));
+        places.retain(|chat, folder| chats.contains(chat) && folders.iter().any(|known| known.id == *folder));
+        self.store.save_arrangement(&arrangement)?;
+        state.emit(ServerEvent::Arrangement { arrangement });
+        Ok(())
     }
 
     /// Which form of Clank stands for the chat, and in which colour; None leaves it to the interface.
@@ -2151,6 +2177,27 @@ pub mod tests {
             let reply = message_text(&hub.store.get("c").unwrap().messages[1]);
             assert_eq!(reply, format!("ask{}", heard.unwrap_or_default()));
         }
+    }
+
+    #[tokio::test]
+    async fn the_list_stays_as_it_was_arranged_without_what_is_gone() {
+        let hub = hub();
+        let mut events = hub.listen();
+        say(&hub, "hi", Client::Desktop);
+        until(&mut events, |e| matches!(e, ServerEvent::TurnEnded { .. })).await;
+        let arrange = |value: Value| hub.arrange(serde_json::from_value(value).unwrap());
+        let folder = json!({ "id": "f", "name": " Games ", "tint": null });
+        arrange(json!({ "folders": [folder], "order": ["gone", "c", "c"], "places": { "c": "f", "gone": "f" } })).unwrap();
+        let kept = json!({ "folders": [{ "id": "f", "name": "Games", "tint": null }], "order": ["c"], "places": { "c": "f" } });
+        assert_eq!(json!(hub.store.arrangement().unwrap()), kept);
+        let heard = until(&mut events, |e| matches!(e, ServerEvent::Arrangement { .. })).await;
+        assert_eq!(json!(heard.last())["arrangement"], kept);
+
+        assert!(arrange(json!({ "folders": [{ "id": "f", "name": " ", "tint": 1 }] })).is_err());
+        assert_eq!(json!(hub.store.arrangement().unwrap()), kept);
+        // Without its folder a chat is back in the list.
+        arrange(json!({ "order": ["c"], "places": { "c": "f" } })).unwrap();
+        assert!(hub.store.arrangement().unwrap().places.is_empty());
     }
 
     #[tokio::test]

@@ -76,13 +76,12 @@ type Option = (Pick | Amount | Words | Switch) & { about: string };
 export const LAYOUT = {
   sidebar: {
     about: "How the list of chats looks",
-    choices: { tinted: "each project on a wash of its own colour", flat: "one plain surface", rail: "a narrow strip that opens under the pointer" },
+    choices: { tinted: "each folder on a wash of its own colour", flat: "one plain surface", rail: "a narrow strip that opens under the pointer" },
     start: "tinted",
   },
   sidebarSide: { about: "Where the sidebar is on a wide window", choices: { left: "left", right: "right" }, start: "left" },
   sidebarWidth: { about: "How wide the sidebar is", min: 200, max: 360, start: 288, unit: "pixels" },
   newChat: { about: "The New chat button", choices: { button: "a big button in the accent colour", row: "a plain row like the chats" }, start: "button" },
-  chats: { about: "How chats are grouped", choices: { projects: "by project folder", recent: "one list, newest first" }, start: "projects" },
   chatIcons: {
     about: "What stands in front of a chat's name",
     choices: { clank: "Clank, showing what it is doing", dot: "a dot, only while it works or has news", none: "nothing" },
@@ -149,7 +148,8 @@ export const PARTS = {
   "home-button": "The app's name in that row",
   "new-chat": "The New chat button",
   chats: "The list of chats",
-  project: "One project's chats",
+  "new-folder": "The New folder button beside it",
+  project: "A folder the owner made, or another part of the list, such as Pinned",
   "project-name": "Its name",
   chat: "One chat in the list; [data-on] is the open one, [data-running] one at work",
   "chat-title": "That chat's name",

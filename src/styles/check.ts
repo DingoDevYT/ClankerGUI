@@ -80,6 +80,8 @@ function checkLayout(given: unknown, problems: string[]): Layout {
   for (const [name, value] of Object.entries(isObject(given) ? given : {})) {
     const rule = LAYOUT[name as keyof Layout] as { choices?: object; min?: number; max?: number; letters?: number; start: unknown } | undefined;
     const wrong = (must: string) => problems.push(`layout.${name} is ${show(value)}, but must be ${must}.`);
+    // Styles from before 0.14 said how chats are grouped, which is up to the owner now.
+    if (name === "chats") continue;
     if (!rule) problems.push(`layout has no "${name}".${nearest(name, keys(LAYOUT))}`);
     else if (rule.choices && !(typeof value === "string" && Object.hasOwn(rule.choices, value))) wrong(`one of ${oneOf(keys(rule.choices))}`);
     else if (rule.min !== undefined && !(typeof value === "number" && value >= rule.min && value <= rule.max!)) wrong(`a number from ${rule.min} to ${rule.max}`);

@@ -13,7 +13,7 @@ import { Conveyor } from "./Conveyor";
 import { Mascot } from "./Mascot";
 import { OvernightButton } from "./OvernightBar";
 import { SetupNotice } from "./SetupNotice";
-import { Projects } from "./Sidebar";
+import { ChatList } from "./ChatList";
 import { StyleSlot } from "./StyleSlot";
 import { Icon } from "./ui";
 import { UpdateButton } from "./Updates";
@@ -168,7 +168,7 @@ export function Home() {
   const working = running.length - asking.length;
   return (
     <div data-part="home" className="relative flex min-h-0 flex-1 flex-col">
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
+      <div data-scrolls className="min-h-0 flex-1 overflow-y-auto px-4 md:px-6">
         <div className="mx-auto flex max-w-3xl flex-col gap-3 pb-28">
           <Workshop running={running} done={done} />
           <div data-part="counts" className="flex items-baseline gap-4 px-2 pt-1 text-base font-bold">
@@ -188,7 +188,7 @@ export function Home() {
             <NeedsYou key={id} id={id} />
           ))}
           <nav aria-label="Chats" className="md:hidden">
-            <Projects />
+            <ChatList />
           </nav>
         </div>
       </div>

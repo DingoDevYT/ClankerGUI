@@ -87,6 +87,7 @@ Claude Code's own transcripts stay where it keeps them.
 | `src/components/PermissionCard.tsx` | A question that needs a yes or no |
 | `src/components/QuestionCard.tsx`, `src/lib/questions.ts` | Claude's own questions, with answers to choose from, and what was answered |
 | `src/components/Perch.tsx`, `src/components/Conveyor.tsx`, `src/components/HelpersPanel.tsx` | Clank and what helpers are doing |
+| `src/components/ChatList.tsx`, `src/lib/arrange.ts`, `src/lib/drag.ts` | The list of chats: your folders and order, and moving things by mouse or finger |
 | `src/components/Lanes.tsx`, `src/lib/lanes.ts` | Lanes: below their main chat in the list, in the side panel, and the messages they send |
 | `src/components/SidePanel.tsx`, `src/components/Jobs.tsx` | The side panel and its tabs |
 | `src/components/SetupScreen.tsx`, `src/components/SetupParts.tsx`, `src/components/SessionSettings.tsx` | Setting up a chat, and changing that later |

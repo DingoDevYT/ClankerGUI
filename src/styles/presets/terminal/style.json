@@ -58,7 +58,6 @@
     "sidebar": "flat",
     "sidebarWidth": 250,
     "newChat": "row",
-    "chats": "projects",
     "chatIcons": "none",
     "home": "question",
     "question": "ready",

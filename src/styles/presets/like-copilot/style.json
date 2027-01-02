@@ -58,7 +58,6 @@
     "sidebar": "rail",
     "sidebarWidth": 288,
     "newChat": "row",
-    "chats": "recent",
     "chatIcons": "clank",
     "home": "question",
     "question": "Hi {name}, what is the plan for today?",

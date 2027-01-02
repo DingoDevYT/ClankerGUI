@@ -58,7 +58,6 @@
     "sidebar": "flat",
     "sidebarWidth": 260,
     "newChat": "row",
-    "chats": "recent",
     "chatIcons": "dot",
     "modelPicker": "header",
     "home": "question",

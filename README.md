@@ -11,7 +11,7 @@
 ## What it does
 
 **See everything**
-- Many chats at once, grouped by project. Every file Claude reads, every command it runs and every helper it sends out shows as it happens.
+- Many chats at once, in the order and the folders you put them in. Every file Claude reads, every command it runs and every helper it sends out shows as it happens.
 - **Lanes**: chats that work beside a main chat at the same time. Ask Claude to spin some up, or start one yourself. They can report back.
 - **Cloud sessions** of every account beside your own chats: read them, write to them, and download the files they send you.
 - Pictures, video and sound that Claude makes show right in the chat.

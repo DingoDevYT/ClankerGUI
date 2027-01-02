@@ -58,7 +58,6 @@
     "sidebar": "flat",
     "sidebarWidth": 280,
     "newChat": "row",
-    "chats": "recent",
     "chatIcons": "dot",
     "home": "question",
     "question": "{greeting}, {name}",

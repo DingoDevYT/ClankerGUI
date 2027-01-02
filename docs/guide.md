@@ -6,7 +6,10 @@ What there is and where to find it. To get started, see [how to install it](inst
 
 - **New chat** (Ctrl+N) opens a setup screen: the kind of job, the goal, skills and tools, what Claude may do, and how hard it may push the PC. Everything there is optional. **Skip** goes straight to an empty chat. Save choices you use often as a loadout.
 - Chats from the Claude app and the terminal are there already. When you carry one on, it becomes a copy, and the original stays as it was.
-- The list is grouped by project folder. Right-click a project's name to give it a style of its own. A chat's **⋯** menu pins, renames, archives, deletes, and opens its settings.
+- **The list is in the order you put it.** Drag a chat up or down, onto **Pinned**, or into a folder. On a phone, hold it for a moment first. New chats come on top. Until you move something, the list is newest first; from then on everything stays where it is.
+- **Folders are your own**, and have nothing to do with where a chat works. The button beside **New chat** makes one. Drag its name to move it; its **⋯** menu, or a right click, renames it, gives it a colour or deletes it. Its chats then go back to the list. **+** starts a chat in it. Each device remembers which folders are folded.
+- A chat's **⋯** menu moves it too, and pins, renames, archives, deletes, and opens its settings.
+- A project can have a style of its own: **Settings → Styles**, then **⋯** on a style and **Use only for**.
 - **Archive** puts a chat away without losing anything. If it is at work, or has something running or scheduled, it asks first, because that stops. Its lanes go along. Archived chats are at the end of the list under **Archived**, with a search, and can be read there. **Unarchive** brings one back with its lanes, and you go on where you were. Chats you had archived in the Claude app are there too.
 - **Session settings**: the chat's name, colour and icon, everything chosen on the setup screen, and all the pictures, video and sound in it, with a search.
 

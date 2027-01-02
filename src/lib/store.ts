@@ -2,13 +2,16 @@ import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { create } from "zustand";
 import { accountOf } from "./accounts.ts";
+import { inOrder, type Part, partOf, placeChat, placeFolder, UNARRANGED, withFolder, withoutFolder } from "./arrange.ts";
 import { api, saveMedia } from "./api.ts";
 import { applyEvents, messageText, projectFolder } from "./conversation.ts";
 import { picturesToFetch } from "./files.ts";
+import { sortLanes } from "./lanes.ts";
 import { needs } from "./questions.ts";
 import { applyTheme } from "./theme.ts";
 import { type Link, transport } from "./transport.ts";
 import type {
+  Arrangement,
   Background,
   Catalog,
   ChatOptions,
@@ -18,6 +21,7 @@ import type {
   Draft,
   Editing,
   FetchedConversation,
+  Folder,
   Media,
   Message,
   MorningReport,
@@ -54,6 +58,11 @@ interface AppState {
   status: ProviderStatus | null;
   catalogs: Record<string, Catalog>;
   chats: ConversationMeta[];
+  arrangement: Arrangement;
+  /** The folder whose name is being written. */
+  naming: string | null;
+  /** The folder the chat that is being started goes in. */
+  startIn: string | null;
   /** Chats with their messages: those opened here, and every one with a reply being written. */
   open: Record<string, FetchedConversation>;
   activeId: string | null;
@@ -156,6 +165,9 @@ export const useApp = create<AppState>()(() => ({
   drafts: {},
   editing: {},
   version: "",
+  arrangement: UNARRANGED,
+  naming: null,
+  startIn: null,
   queues: {},
   runs: {},
   unread: {},
@@ -253,7 +265,7 @@ function takeUpKept() {
   if (kept) set(JSON.parse(kept));
 }
 
-function receiveSnapshot({ version, client: id, settings, providers, chats, runs, queues, overnight, usage, remoteLinks, background, cloud, totalMemory }: Snapshot) {
+function receiveSnapshot({ version, client: id, settings, providers, chats, arrangement, runs, queues, overnight, usage, remoteLinks, background, cloud, totalMemory }: Snapshot) {
   const old = get();
   if (old.remote && old.version && old.version !== version) return startAfresh();
   client = id;
@@ -265,6 +277,7 @@ function receiveSnapshot({ version, client: id, settings, providers, chats, runs
     settings,
     providers,
     chats: newestFirst(chats),
+    arrangement,
     runs,
     queues,
     overnight,
@@ -363,9 +376,67 @@ export function installUpdate() {
 // Chats
 
 export function newChat(cwd = get().settings.defaultCwd ?? projectFolder(chatOptions(get()).cwd)) {
-  set({ opening: null, activeId: null, screen: "setup", fresh: pickOptions({ ...get().settings, setup: null, cwd, account: null, parent: null }), artifactId: null, helperId: null });
+  set({ opening: null, activeId: null, screen: "setup", startIn: null, fresh: pickOptions({ ...get().settings, setup: null, cwd, account: null, parent: null }), artifactId: null, helperId: null });
   loadCatalog();
 }
+
+/** A chat that goes in a folder, and works where the first one in there does. */
+export function newChatIn(folder: string) {
+  const { arrangement } = get();
+  const first = shownChats().find((chat) => arrangement.places[chat.id] === folder && !inCloud(get(), chat));
+  newChat(projectFolder(first?.cwd ?? null) ?? undefined);
+  set({ startIn: folder });
+}
+
+// The list of chats
+
+/** The chats that stand on their own in the list, from top to bottom. */
+const shownChats = () => inOrder(sortLanes(get().chats.filter((chat) => !chat.archivedAt)).mains, get().arrangement.order);
+
+/** Shows a change at once, and takes it back if the backend refuses. */
+function arrange(next: Arrangement) {
+  const { arrangement: old } = get();
+  set({ arrangement: next });
+  api.arrange(next).catch((error) => {
+    set({ arrangement: old });
+    report(error);
+  });
+}
+
+/** Moves a chat beside another one in a part of the list, or to the top of it. */
+export function moveChat(id: string, part: Part, beside?: string, after = false) {
+  // One that has only just begun may not be in the list yet.
+  const pinned = get().chats.find((c) => c.id === id)?.pinned ?? false;
+  arrange(placeChat(get().arrangement, shownChats().map((c) => c.id), id, part, beside, after));
+  if (pinned !== (part === "pinned")) pinChat(id, part === "pinned");
+}
+
+/** One place up or down in its own part of the list. */
+export function nudgeChat(id: string, by: -1 | 1) {
+  const { arrangement } = get();
+  const part = (chat: ConversationMeta) => partOf(chat, arrangement, inCloud(get(), chat));
+  const chats = shownChats();
+  const own = chats.find((chat) => chat.id === id);
+  const near = own && chats.filter((chat) => part(chat) === part(own));
+  const beside = near?.[near.indexOf(own!) + by];
+  if (beside) moveChat(id, part(own!), beside.id, by > 0);
+}
+
+/** Makes a folder, with this chat in it if there is one, and asks for its name. */
+export function addFolder(chat?: string) {
+  const id = newId();
+  const next = withFolder(get().arrangement, { id, name: "New folder", tint: null });
+  arrange(chat ? { ...next, places: { ...next.places, [chat]: id } } : next);
+  const pinned = chat && get().chats.find((c) => c.id === chat)?.pinned;
+  if (pinned) pinChat(chat, false);
+  set({ naming: id });
+}
+
+export const changeFolder = (id: string, patch: Partial<Omit<Folder, "id">>) =>
+  arrange({ ...get().arrangement, folders: get().arrangement.folders.map((folder) => (folder.id === id ? { ...folder, ...patch } : folder)) });
+
+export const moveFolder = (id: string, beside: string, after: boolean) => arrange(placeFolder(get().arrangement, id, beside, after));
+export const removeFolder = (id: string) => arrange(withoutFolder(get().arrangement, id));
 
 export function goHome() {
   set({ opening: null, activeId: null, screen: "home", artifactId: null, helperId: null });
@@ -374,7 +445,7 @@ export function goHome() {
 /** A chat that works beside this one, in the same way. It starts with its first message. */
 export function newLane(main: ConversationMeta) {
   startFresh({ ...pickOptions(main), setup: main.setup && { ...main.setup, goal: "" }, parent: main.id });
-  set({ opening: null, activeId: null, artifactId: null, helperId: null });
+  set({ startIn: null, opening: null, activeId: null, artifactId: null, helperId: null });
 }
 
 /** Starts a chat from the setup screen: straight away if there is something to say. */
@@ -662,7 +733,11 @@ export function submitDraft() {
     const user: Message = { id, role: "user", parts: [{ type: "text", text: draft.text }], attachments };
     set((s) => ({ open: { ...s.open, [id]: { ...chat, messages: [...chat.messages, user] } }, activeId: id }));
   }
-  api.sendMessage({ conversationId: id, draft, options }).catch((error) => {
+  const { startIn } = state;
+  if (!state.activeId) set({ startIn: null });
+  const sending = api.sendMessage({ conversationId: id, draft, options });
+  if (startIn && !state.activeId) sending.then(() => moveChat(id, startIn), () => {});
+  sending.catch((error) => {
     const exists = has(get().chats, id);
     set((s) => {
       const chat = s.open[id];
@@ -747,6 +822,8 @@ function receive(event: ServerEvent) {
       else if (stopped) alertUser(id, chat.status === "failed" ? "Something went wrong" : "Finished");
       return;
     }
+    case "arrangement":
+      return set({ arrangement: event.arrangement });
     case "overnight":
       return set({ overnight: event.state });
     case "usage":

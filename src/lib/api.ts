@@ -1,6 +1,7 @@
 import { transport } from "./transport.ts";
 import type {
   AccountStatus,
+  Arrangement,
   Catalog,
   ChatOptions,
   Decision,
@@ -46,6 +47,7 @@ export const api = {
   pinConversation: (id: string, pinned: boolean) => call<void>("pin_conversation", { id, pinned }),
   /** Archiving ends what the chat has going on. Its lanes go and come along. */
   archiveConversation: (id: string, archived: boolean) => call<void>("archive_conversation", { id, archived }),
+  arrange: (arrangement: Arrangement) => call<void>("arrange", { arrangement }),
   setChatIcon: (id: string, icon: string | null, tint: number | null) => call<void>("set_chat_icon", { id, icon, tint }),
   deleteConversation: (id: string) => call<void>("delete_conversation", { id }),
   setChatOptions: (conversationId: string, options: ChatOptions) =>

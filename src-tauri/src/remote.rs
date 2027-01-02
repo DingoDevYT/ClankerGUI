@@ -762,6 +762,7 @@ impl Server {
                 Ok(json!(hub.set_options(&text("conversationId")?, arg(params, "options")?, client)?))
             }
             "rename_conversation" => Ok(json!(hub.rename(&text("id")?, text("title")?).await?)),
+            "arrange" => Ok(json!(hub.arrange(arg(params, "arrangement")?)?)),
             "archive_conversation" => Ok(json!(hub.archive(&text("id")?, arg(params, "archived")?).await?)),
             "delete_conversation" => Ok(json!(hub.delete(&text("id")?).await?)),
             "save_settings" => Ok(json!(hub.save_settings(arg(params, "settings")?, client)?)),

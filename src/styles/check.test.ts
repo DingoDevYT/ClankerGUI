@@ -52,6 +52,11 @@ test("what is wrong is named, with what it should be, and the rest still works",
   assert.deepEqual(manifest!.addons, []);
 });
 
+test("a style from when styles grouped the chats is still fine", () => {
+  const { manifest, problems } = style({ layout: { chats: "recent", corners: 2 } });
+  assert.deepEqual([problems, manifest!.layout.corners], [[], 2]);
+});
+
 test("a style that makes no sense gives no style at all", () => {
   for (const [text, reason] of [["", "no style.json"], ["{ nope", "not valid JSON"], ["[]", "one object"], ['{"format":2,"name":"x"}', "format 2"]]) {
     const { manifest, problems } = readManifest({ "style.json": text });

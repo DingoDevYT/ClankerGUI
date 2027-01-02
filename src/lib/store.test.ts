@@ -78,6 +78,7 @@ const snapshot = (patch: Partial<Snapshot> = {}): Snapshot => ({
   settings: useApp.getInitialState().settings,
   providers: [],
   chats: [],
+  arrangement: { folders: [], order: [], places: {} },
   runs: {},
   queues: {},
   overnight: null,
@@ -342,6 +343,50 @@ test("a message that is changed takes the chat back once it is sent, and not bef
   await answer("get_conversation", chat("a", 1, user("u1"), reply("r1", "One"), user("u3"), reply("r3")));
   await answer("edit_message");
   assert.deepEqual([said("a"), get().editing.a, box()], [["hi", "One", "hi", ""], undefined, "queued\n\nhalf a thought"]);
+});
+
+test("chats go where they are put, in folders of your own, and come back if the PC says no", async () => {
+  const chats = [meta("a", { updatedAt: 4 }), meta("b", { updatedAt: 3 }), meta("c", { updatedAt: 2, pinned: true }), meta("old", { updatedAt: 1, archivedAt: 9 })];
+  server.snapshot(snapshot({ chats }));
+  const now = () => get().arrangement;
+  store.nudgeChat("a", 1);
+  assert.deepEqual(now().order, ["b", "a", "c"]);
+  // There is nothing below it in its own part of the list.
+  store.nudgeChat("a", 1);
+  assert.equal(sent("arrange").length, 1);
+
+  store.addFolder("c");
+  const folder = now().folders[0].id;
+  assert.deepEqual([now().places, get().naming, get().chats.find((c) => c.id === "c")!.pinned], [{ c: folder }, folder, false]);
+  store.changeFolder(folder, { name: "Games" });
+  store.moveChat("b", folder, "c", true);
+  assert.deepEqual([now().order, now().places, now().folders[0].name], [["a", "c", "b"], { b: folder, c: folder }, "Games"]);
+  store.moveChat("b", "pinned");
+  assert.deepEqual(sent("pin_conversation").map((c) => c.params), [{ id: "c", pinned: false }, { id: "b", pinned: true }]);
+
+  store.removeFolder(folder);
+  assert.deepEqual([now().folders, now().places], [[], {}]);
+  sent("arrange").at(-1)!.reject("No.");
+  await settle();
+  assert.equal(now().folders[0].name, "Games");
+  server.event({ type: "arrangement", arrangement: { folders: [], order: ["a"], places: {} } });
+  assert.deepEqual(now().order, ["a"]);
+});
+
+test("a chat started in a folder ends up there", async () => {
+  server.snapshot(snapshot({ chats: [meta("a", { cwd: "C:\game" })], arrangement: { folders: [{ id: "f", name: "F", tint: null }], order: ["a"], places: { a: "f" } } }));
+  store.newChatIn("f");
+  assert.equal(get().fresh.cwd, "C:\game");
+  store.startFresh();
+  store.editDraft({ text: "Hello" });
+  store.submitDraft();
+  const id = get().activeId!;
+  assert.deepEqual(get().arrangement.places, { a: "f" });
+  await answer("send_message");
+  assert.deepEqual([get().arrangement.places, get().arrangement.order], [{ a: "f", [id]: "f" }, [id, "a"]]);
+  store.newChatIn("f");
+  store.newChat();
+  assert.equal(get().startIn, null);
 });
 
 test("a new chat can be kept on one account from its first message", async () => {

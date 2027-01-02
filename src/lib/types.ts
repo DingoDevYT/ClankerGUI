@@ -327,6 +327,23 @@ export interface RunState {
 
 export type ChatOptions = Pick<ConversationMeta, "provider" | "model" | "effort" | "mode" | "pace" | "setup" | "cwd" | "account" | "parent">;
 
+/** A folder you made in the list of chats. It has nothing to do with where a chat works. */
+export interface Folder {
+  id: string;
+  name: string;
+  /** Its colour; null goes by its id. */
+  tint: number | null;
+}
+
+/** How you arranged the list of chats. */
+export interface Arrangement {
+  folders: Folder[];
+  /** Every chat that has a place, from top to bottom. Those that are not in it are newer, and come first. */
+  order: string[];
+  /** The folder of each chat that is in one. */
+  places: Record<string, string>;
+}
+
 /** Everything a client needs to draw its first screen. */
 export interface Snapshot {
   /** Of the app on the PC. */
@@ -338,6 +355,7 @@ export interface Snapshot {
   settings: Settings;
   providers: ProviderInfo[];
   chats: ConversationMeta[];
+  arrangement: Arrangement;
   runs: Record<string, RunState>;
   queues: Record<string, QueuedMessage[]>;
   overnight: OvernightState | null;
@@ -463,6 +481,7 @@ export type ServerEvent =
   | { type: "queue"; id: string; items: QueuedMessage[] }
   | { type: "queueReturned"; id: string; client: string; draft: Draft }
   | { type: "settings"; settings: Settings }
+  | { type: "arrangement"; arrangement: Arrangement }
   | { type: "remoteLink"; id: string; url: string | null }
   | { type: "background"; id: string; background: Background }
   | { type: "cloud"; id: string; chat: CloudChat }

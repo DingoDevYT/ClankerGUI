@@ -26,6 +26,7 @@ Same names and camelCase arguments everywhere. The desktop calls them with Tauri
 | `answer_permission` | `conversationId, requestId, decision, message: string or null, answers?: Record<question, answer>` | nothing; `answers` is for Claude's own questions, which come as a permission request for the tool `AskUserQuestion` | yes |
 | `set_chat_options` | `conversationId, options: ChatOptions` | nothing | yes, limited |
 | `rename_conversation` | `id, title` | nothing; a chat in the cloud is renamed there too | yes |
+| `arrange` | `arrangement: Arrangement` | nothing; keeps the folders and the order of the list of chats, for every device. What is gone is left out, and an `arrangement` event says how it stands | yes |
 | `archive_conversation` | `id, archived: boolean` | nothing; puts a chat away with its lanes, which ends their work, or brings them back. A chat in the cloud is archived there too | yes |
 | `delete_conversation` | `id` | nothing; not for chats in the cloud | yes |
 | `save_settings` | `settings` | nothing | theme, name, model, effort, mode, pace, `loadouts`, `recentSkills`, `usageLook`, `usageWindow` and `account` only |

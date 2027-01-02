@@ -37,7 +37,7 @@ use overnight::{Overnight, Plan, UsageWindow};
 use providers::{Catalog, Decision, ProviderRegistry, ProviderStatus, claude_past::Finder};
 use remote::{Pairing, Remote, RemoteStatus, Updates};
 use report::Report;
-use store::{Settings, Store};
+use store::{Arrangement, Settings, Store};
 use styles::{ADDON_HEADERS, Styles};
 use tauri::{
     AppHandle, Manager, RunEvent, State,
@@ -187,6 +187,11 @@ fn set_chat_options(hub: State<Arc<Hub>>, conversation_id: String, options: Chat
 #[tauri::command]
 async fn rename_conversation(hub: State<'_, Arc<Hub>>, id: String, title: String) -> Result<(), String> {
     hub.rename(&id, title).await
+}
+
+#[tauri::command(async)]
+fn arrange(hub: State<Arc<Hub>>, arrangement: Arrangement) -> Result<(), String> {
+    hub.arrange(arrangement)
 }
 
 #[tauri::command]
@@ -496,6 +501,7 @@ fn main() {
             media,
             media_file,
             pin_conversation,
+            arrange,
             archive_conversation,
             set_chat_icon,
             read_text_file,
