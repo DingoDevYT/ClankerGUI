@@ -8,4 +8,4 @@ Ideas, bug reports and changes are welcome.
 
 Keep a pull request to one change, and say what you tried it with. By sending one you agree that it is under the [MIT license](LICENSE) like the rest.
 
-Found a way for a phone, a style or a web page to do more than it should? Please report it [privately](https://github.com/DingoDevYT/ClankerGUI/security/advisories/new) instead of in an issue.
+Found a way for a phone, a style or a web page to do more than it should? Please open an issue that only says so, without how, and you will get a private way to send the rest.
